@@ -4,6 +4,12 @@
 
 Syntra is a multi-agent orchestration system with four specialized agents collaborating through typed Pydantic message contracts, an append-only event log, configurable human-in-the-loop (HITL) approval gates, and client-side Gemini API key rotation built for free-tier limits.
 
+## Demo
+
+![Syntra walkthrough: agent graph, live event log, and a HITL approval gate in action](./assets/demo/syntra-demo.gif)
+
+*Captured from a real `3840x2160` Chromium session (25 fps source, mocked demo transport — zero API quota spent) with an injected cursor + click-ripple overlay and eased camera zooms into the HITL gate and Key Rotation panel. Converted via two-pass `ffmpeg` (`palettegen` + `paletteuse`). Shipped at **1600x900, 15 fps, 128-color palette, 7.14 MB** (`13.94s`) to stay within the `<= 8 MB` repo budget (4K -> 35.34 MB, 1440p -> 17.63 MB, 1080p/192 -> 10.49 MB, 1080p/128 -> 10.05 MB).*
+
 ## Architecture
 
 ```mermaid
