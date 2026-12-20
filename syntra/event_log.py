@@ -1,0 +1,124 @@
+"""Append-only Event Log for Syntra runs, queryable and replayable by run_id."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime
+from threading import Lock
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from syntra.contracts import new_id, utc_now
+
+EventType = Literal[
+    "run_started",
+    "state_transition",
+    "message_handoff",
+    "tool_call",
+    "model_call",
+    "model_cache_hit",
+    "model_retry",
+    "key_rotation",
+    "keys_exhausted",
+    "schema_validation_failed",
+    "degraded_fallback",
+    "budget_exceeded",
+    "hitl_gate_auto_passed",
+    "hitl_gate_paused",
+    "hitl_gate_decision",
+    "run_completed",
+    "run_rejected",
+    "run_failed",
+]
+
+
+class EventEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    event_id: str = Field(default_factory=lambda: new_id("evt"))
+    seq: int = Field(..., ge=1)
+    run_id: str = Field(..., min_length=1)
+    event_type: EventType
+    agent: str | None = None
+    message: str = Field(..., min_length=1)
+    data: dict[str, Any] = Field(default_factory=dict)
+    timestamp: datetime = Field(default_factory=utc_now)
+
+
+class EventLog:
+    """Thread-safe append-only domain event log with per-run queries and async subscribers."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._events: list[EventEntry] = []
+        self._seq_by_run: dict[str, int] = {}
+        self._subscribers: list[tuple[str | None, asyncio.Queue[EventEntry]]] = []
+
+    def append(
+        self,
+        *,
+        run_id: str,
+        event_type: EventType,
+        message: str,
+        agent: str | None = None,
+        data: dict[str, Any] | None = None,
+    ) -> EventEntry:
+        with self._lock:
+            seq = self._seq_by_run.get(run_id, 0) + 1
+            self._seq_by_run[run_id] = seq
+            entry = EventEntry(
+                seq=seq,
+                run_id=run_id,
+                event_type=event_type,
+                agent=agent,
+                message=message,
+                data=dict(data or {}),
+            )
+            self._events.append(entry)
+            subscribers = list(self._subscribers)
+
+        for target_run_id, queue in subscribers:
+            if target_run_id is None or target_run_id == run_id:
+                try:
+                    queue.put_nowait(entry)
+                except asyncio.QueueFull:
+                    pass
+        return entry
+
+    def get_by_run(
+        self,
+        run_id: str,
+        *,
+        event_type: EventType | None = None,
+    ) -> list[EventEntry]:
+        with self._lock:
+            result = [e for e in self._events if e.run_id == run_id]
+        if event_type is not None:
+            result = [e for e in result if e.event_type == event_type]
+        return result
+
+    def all_events(self) -> list[EventEntry]:
+        with self._lock:
+            return list(self._events)
+
+    def run_ids(self) -> list[str]:
+        with self._lock:
+            seen: dict[str, None] = {}
+            for e in self._events:
+                seen.setdefault(e.run_id, None)
+            return list(seen.keys())
+
+    def subscribe(self, run_id: str | None = None, maxsize: int = 256) -> asyncio.Queue[EventEntry]:
+        queue: asyncio.Queue[EventEntry] = asyncio.Queue(maxsize=maxsize)
+        with self._lock:
+            self._subscribers.append((run_id, queue))
+        return queue
+
+    def unsubscribe(self, queue: asyncio.Queue[EventEntry]) -> None:
+        with self._lock:
+            self._subscribers = [(rid, q) for rid, q in self._subscribers if q is not queue]
+
+    def replay(self, run_id: str) -> list[dict[str, Any]]:
+        """Return ordered serializable trace for debugging/replay."""
+        return [e.model_dump(mode="json") for e in self.get_by_run(run_id)]

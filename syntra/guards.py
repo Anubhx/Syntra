@@ -1,0 +1,91 @@
+"""Hard step, tool-call, and wall-clock timeout guards enforced by the Orchestrator."""
+
+from __future__ import annotations
+
+import time
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class BudgetExceeded(RuntimeError):
+    """Raised when a run exceeds a configured step, tool-call, or timeout guard."""
+
+    def __init__(self, guard: str, limit: float | int, actual: float | int, reason: str) -> None:
+        self.guard = guard
+        self.limit = limit
+        self.actual = actual
+        self.reason = reason
+        super().__init__(reason)
+
+
+class RunBudgets(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    max_steps: int = Field(default=12, ge=1)
+    max_tool_calls_per_agent: int = Field(default=5, ge=0)
+    wall_clock_timeout_s: float = Field(default=60.0, gt=0.0)
+
+
+class BudgetGuard:
+    """Tracks resource usage for one run and raises BudgetExceeded on breach."""
+
+    def __init__(self, budgets: RunBudgets | None = None, *, clock=time.monotonic) -> None:
+        self.budgets = budgets or RunBudgets()
+        self._clock = clock
+        self._started_at = self._clock()
+        self.steps_used = 0
+        self.tool_calls: dict[str, int] = {}
+
+    def elapsed_s(self) -> float:
+        return max(0.0, self._clock() - self._started_at)
+
+    def check_timeout(self) -> None:
+        elapsed = self.elapsed_s()
+        if elapsed > self.budgets.wall_clock_timeout_s:
+            raise BudgetExceeded(
+                guard="wall_clock_timeout_s",
+                limit=self.budgets.wall_clock_timeout_s,
+                actual=round(elapsed, 3),
+                reason=(
+                    f"Run exceeded wall_clock_timeout_s={self.budgets.wall_clock_timeout_s} "
+                    f"(elapsed={elapsed:.3f}s)."
+                ),
+            )
+
+    def consume_step(self) -> int:
+        self.check_timeout()
+        next_step = self.steps_used + 1
+        if next_step > self.budgets.max_steps:
+            raise BudgetExceeded(
+                guard="max_steps",
+                limit=self.budgets.max_steps,
+                actual=next_step,
+                reason=f"Run exceeded max_steps={self.budgets.max_steps}.",
+            )
+        self.steps_used = next_step
+        return self.steps_used
+
+    def consume_tool_call(self, agent: str) -> int:
+        self.check_timeout()
+        next_count = self.tool_calls.get(agent, 0) + 1
+        if next_count > self.budgets.max_tool_calls_per_agent:
+            raise BudgetExceeded(
+                guard="max_tool_calls_per_agent",
+                limit=self.budgets.max_tool_calls_per_agent,
+                actual=next_count,
+                reason=(
+                    f"Agent '{agent}' exceeded max_tool_calls_per_agent="
+                    f"{self.budgets.max_tool_calls_per_agent}."
+                ),
+            )
+        self.tool_calls[agent] = next_count
+        return next_count
+
+    def snapshot(self) -> dict[str, object]:
+        return {
+            "steps_used": self.steps_used,
+            "max_steps": self.budgets.max_steps,
+            "tool_calls": dict(self.tool_calls),
+            "max_tool_calls_per_agent": self.budgets.max_tool_calls_per_agent,
+            "elapsed_s": round(self.elapsed_s(), 3),
+            "wall_clock_timeout_s": self.budgets.wall_clock_timeout_s,
+        }
