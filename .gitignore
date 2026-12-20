@@ -1,0 +1,35 @@
+# Secrets & local environment
+.env
+.env.local
+.env.*.local
+*.key
+*.pem
+
+# User-excluded local folders and tracking files (do not push to GitHub)
+DOCS/
+docs/
+STATUS.md
+reference/
+skills/
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Node / Frontend
+node_modules/
+ui/node_modules/
+ui/dist/
+dist/
+.vite/
+coverage/
+
+# Logs & OS
+*.log
+.DS_Store
