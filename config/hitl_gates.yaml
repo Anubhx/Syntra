@@ -1,0 +1,6 @@
+checkpoint: before_executor
+policies:
+  low: auto
+  medium: gate
+  high: gate
+require_notes_on_reject: true
