@@ -6,9 +6,9 @@ Syntra is a multi-agent orchestration system with four specialized agents collab
 
 ## Demo
 
-![Syntra walkthrough: agent graph, live event log, and a HITL approval gate in action](./assets/demo/syntra-demo.gif)
+![Syntra walkthrough: centered hero input, HITL approval gate, live event log, agent graph, and execution history](./assets/demo/syntra-demo.gif)
 
-*Captured from a real `3840x2160` Chromium session (25 fps source, mocked demo transport — zero API quota spent) with an injected cursor + click-ripple overlay and eased camera zooms into the HITL gate and Key Rotation panel. Converted via two-pass `ffmpeg` (`palettegen` + `paletteuse`). Shipped at **1600x900, 15 fps, 128-color palette, 7.14 MB** (`13.94s`) to stay within the `<= 8 MB` repo budget (4K -> 35.34 MB, 1440p -> 17.63 MB, 1080p/192 -> 10.49 MB, 1080p/128 -> 10.05 MB).*
+*Captured from a real `3840x2160` Chromium session (25 fps source, authenticated via Clerk with mocked demo transport — zero API quota spent) with a custom teal cursor + click-ripple overlay and eased Loom-style camera zooms into the HITL gate, Result card, and Event Log. Converted via two-pass `ffmpeg` (`palettegen` + `paletteuse`). Shipped at **1600x900, 15 fps, 128-color palette, 7.91 MB** (`22.87s`) to stay within the `<= 8 MB` repo budget (4K -> 54.46 MB, 1440p -> 27.58 MB, 1080p/192 -> 15.75 MB).*
 
 ## Architecture
 

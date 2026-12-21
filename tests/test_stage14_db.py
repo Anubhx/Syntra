@@ -113,3 +113,54 @@ def test_api_isolates_runs_per_clerk_user():
         assert res_forbidden.status_code == 403
     finally:
         app.dependency_overrides.clear()
+        if runtime.db is not None:
+            def _cleanup_ab(conn):
+                with conn.cursor() as cur:
+                    cur.execute("DELETE FROM syntra_runs WHERE run_id IN (%s, %s)", (run_a.run_id, run_b.run_id))
+            runtime.db._execute(_cleanup_ab)
+
+
+def test_stateless_hitl_decision_resumes_executor_cleanly():
+    run = runtime.state_store.create_run("Stateless HITL resume", user_id="user_hitl_stateless", writer="orchestrator")
+    gate_id = "gate_stateless_001"
+    runtime.state_store.update(
+        run.run_id,
+        writer="orchestrator",
+        status="awaiting_hitl",
+        risk_level="high",
+        plan={"goal": "Stateless HITL resume", "steps": [], "overall_risk_level": "high"},
+        research={"findings": []},
+        pending_gate={
+            "gate_id": gate_id,
+            "run_id": run.run_id,
+            "checkpoint": "before_executor",
+            "risk_level": "high",
+            "proposed_action": "Execute verified plan",
+            "reasoning": "Needs approval",
+            "budget_state": {},
+        },
+    )
+    # Swap live_client temporarily to demo_client so no external API quota is hit
+    prev_live = runtime.live_client
+    runtime.live_client = None
+    app.dependency_overrides[require_clerk_user] = lambda: {"sub": "user_hitl_stateless"}
+    try:
+        client = TestClient(app)
+        res = client.post(
+            f"/api/gates/{gate_id}/decision",
+            json={"decision": "approve", "decided_by": "operator", "notes": "LGTM"},
+        )
+        assert res.status_code == 200
+        assert res.json()["accepted"] is True
+        updated = runtime.state_store.get(run.run_id)
+        assert updated.status == "completed"
+        assert updated.execution is not None
+    finally:
+        runtime.live_client = prev_live
+        app.dependency_overrides.clear()
+        if runtime.db is not None:
+            def _cleanup_hitl(conn):
+                with conn.cursor() as cur:
+                    cur.execute("DELETE FROM syntra_events WHERE run_id = %s", (run.run_id,))
+                    cur.execute("DELETE FROM syntra_runs WHERE run_id = %s", (run.run_id,))
+            runtime.db._execute(_cleanup_hitl)

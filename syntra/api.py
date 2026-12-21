@@ -522,19 +522,17 @@ async def submit_gate_decision(gate_id: str, req: GateDecisionRequest, user: dic
     exec_msg = await orch.executor.run(
         run_id=target_state.run_id,
         approved_action=action_text,
-        # pyrefly: ignore[unexpected-keyword]
-        plan=target_state.plan or {},
-        # pyrefly: ignore[unexpected-keyword]
-        research=target_state.research or {},
-        # pyrefly: ignore[unexpected-keyword]
-        gate_decision={"decision": req.decision, "edited_action": req.edited_action, "notes": req.notes},
-        # pyrefly: ignore[unexpected-keyword]
-        grounded=target_state.grounded,
+        risk_level=gate_ctx.get("risk_level", target_state.risk_level),
+        research_payload=target_state.research,
+        raw_evidence=target_state.raw_evidence,
+        plan_payload=target_state.plan,
     )
+    exec_payload = dict(exec_msg.payload)
+    exec_payload["grounded"] = target_state.grounded
     runtime.state_store.update(
         target_state.run_id,
         writer="orchestrator",
-        execution=exec_msg.payload,
+        execution=exec_payload,
         status="completed",
         active_agent=None,
         pending_gate=None,
