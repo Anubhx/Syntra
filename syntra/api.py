@@ -70,9 +70,11 @@ class StartRunRequest(BaseModel):
 
 
 class GateDecisionRequest(BaseModel):
-    decision: Literal["approve", "reject", "edit"]
+    decision: Literal["approve", "reject", "edit", "send_back"]
     decided_by: str = "operator"
     edited_action: str | None = None
+    feedback: str = ""
+    rerun_from: str | None = None
     notes: str = ""
 
 
@@ -368,6 +370,8 @@ async def submit_gate_decision(gate_id: str, req: GateDecisionRequest) -> dict[s
             decision=req.decision,
             decided_by=req.decided_by,
             edited_action=req.edited_action,
+            feedback=req.feedback,
+            rerun_from=req.rerun_from,
             notes=req.notes,
         )
     except ValueError as exc:

@@ -22,6 +22,7 @@ class RunBudgets(BaseModel):
 
     max_steps: int = Field(default=12, ge=1)
     max_tool_calls_per_agent: int = Field(default=5, ge=0)
+    max_reruns_per_node: int = Field(default=3, ge=0)
     wall_clock_timeout_s: float = Field(default=60.0, gt=0.0)
 
 
@@ -34,6 +35,7 @@ class BudgetGuard:
         self._started_at = self._clock()
         self.steps_used = 0
         self.tool_calls: dict[str, int] = {}
+        self.reruns_by_node: dict[str, int] = {}
 
     def elapsed_s(self) -> float:
         return max(0.0, self._clock() - self._started_at)
@@ -80,12 +82,30 @@ class BudgetGuard:
         self.tool_calls[agent] = next_count
         return next_count
 
+    def consume_rerun(self, node_id: str) -> int:
+        self.check_timeout()
+        next_count = self.reruns_by_node.get(node_id, 0) + 1
+        if next_count > self.budgets.max_reruns_per_node:
+            raise BudgetExceeded(
+                guard="max_reruns_per_node",
+                limit=self.budgets.max_reruns_per_node,
+                actual=next_count,
+                reason=(
+                    "This step has been revised the maximum number of times — "
+                    "try rephrasing your feedback or starting a new run."
+                ),
+            )
+        self.reruns_by_node[node_id] = next_count
+        return next_count
+
     def snapshot(self) -> dict[str, object]:
         return {
             "steps_used": self.steps_used,
             "max_steps": self.budgets.max_steps,
             "tool_calls": dict(self.tool_calls),
             "max_tool_calls_per_agent": self.budgets.max_tool_calls_per_agent,
+            "reruns_by_node": dict(self.reruns_by_node),
+            "max_reruns_per_node": self.budgets.max_reruns_per_node,
             "elapsed_s": round(self.elapsed_s(), 3),
             "wall_clock_timeout_s": self.budgets.wall_clock_timeout_s,
         }

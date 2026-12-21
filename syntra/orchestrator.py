@@ -1,4 +1,4 @@
-"""Generic DAG-driven Orchestrator executing any validated FlowDefinition."""
+"""Generic DAG-driven Orchestrator with manual checkpoints & feedback-driven reruns."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from syntra.flow import (
 )
 from syntra.gemini_client import AllKeysExhausted, GeminiClient
 from syntra.guards import BudgetExceeded, BudgetGuard, RunBudgets
+from syntra.security import wrap_untrusted_data
 from syntra.state import RunState, StateStore
 
 
@@ -75,6 +76,29 @@ class Orchestrator:
             data=updates,
         )
 
+    def _mark_superseded(
+        self,
+        run_id: str,
+        node_ids_to_supersede: list[str],
+        latest_msg_by_node: dict[str, str],
+        reason: str,
+    ) -> None:
+        for nid in node_ids_to_supersede:
+            old_id = latest_msg_by_node.get(nid)
+            if old_id:
+                self.event_log.append(
+                    run_id=run_id,
+                    event_type="state_transition",
+                    agent="orchestrator",
+                    message=f"Output from node '{nid}' superseded by revision rerun",
+                    data={
+                        "node_id": nid,
+                        "superseded_message_id": old_id,
+                        "superseded_by": f"pending_rerun:{nid}",
+                        "reason": reason,
+                    },
+                )
+
     async def run(
         self,
         goal: str,
@@ -116,28 +140,46 @@ class Orchestrator:
             },
         )
 
-        # Rolling run context passed along the DAG
         plan_payload: dict[str, Any] = {"goal": goal, "steps": [], "assumptions": [], "overall_risk_level": "low"}
         research_payload: dict[str, Any] = {"findings": [], "open_questions": [], "tool_calls_used": 0}
         last_msg_id: str | None = None
         action_to_execute = goal
         final_risk = "low"
         verification_summary: dict[str, Any] | None = None
+        latest_msg_by_node: dict[str, str] = {}
+        feedback_by_node: dict[str, str] = {}
+        revisions: list[dict[str, Any]] = []
+        revision_num = 1
 
         try:
-            for node_id in topo_order:
+            idx = 0
+            while idx < len(topo_order):
+                node_id = topo_order[idx]
                 node = node_map[node_id]
                 step = guard.consume_step()
                 self._set_active(rid, node.agent_type, steps_taken=step)
 
+                feedback_block = ""
+                if node_id in feedback_by_node:
+                    feedback_block = "\n\n" + wrap_untrusted_data("human_feedback", feedback_by_node.pop(node_id))
+
+                node_proposed_action = action_to_execute
+                node_reasoning = ""
+                node_risk = final_risk
+                reviewer_requires_hitl = False
+
                 if node.agent_type == "planner":
-                    msg = await self.planner.run(run_id=rid, goal=goal, parent_id=last_msg_id)
+                    msg = await self.planner.run(run_id=rid, goal=f"{goal}{feedback_block}", parent_id=last_msg_id)
                     self._record_handoff(rid, msg)
                     if msg.type == "degraded_fallback":
                         return self._finish_degraded(rid, msg.reasoning)
                     plan_payload = msg.payload
                     final_risk = msg.risk_level
                     last_msg_id = msg.id
+                    latest_msg_by_node[node_id] = msg.id
+                    node_proposed_action = f"Proceed with plan ({len(plan_payload.get('steps', []))} steps)"
+                    node_reasoning = msg.reasoning
+                    node_risk = msg.risk_level
                     self.state_store.update(rid, writer="orchestrator", plan=plan_payload, risk_level=final_risk)
 
                 elif node.agent_type == "researcher":
@@ -149,25 +191,22 @@ class Orchestrator:
                         message="Researcher gathered context findings",
                         data={"tool_call_number": tool_count, "node_id": node_id},
                     )
+                    effective_goal = f"{goal}{feedback_block}"
                     msg = await self.researcher.run(
                         run_id=rid,
-                        goal=goal,
+                        goal=effective_goal,
                         plan_payload=plan_payload,
                         parent_id=last_msg_id,
                     )
                     self._record_handoff(rid, msg)
                     if msg.type == "degraded_fallback":
                         return self._finish_degraded(rid, msg.reasoning)
-                    # Merge findings across multiple researcher nodes in custom flows
-                    if research_payload["findings"]:
-                        research_payload = {
-                            "findings": [*research_payload["findings"], *msg.payload.get("findings", [])],
-                            "open_questions": [*research_payload["open_questions"], *msg.payload.get("open_questions", [])],
-                            "tool_calls_used": research_payload["tool_calls_used"] + int(msg.payload.get("tool_calls_used", 0)),
-                        }
-                    else:
-                        research_payload = msg.payload
+                    research_payload = msg.payload
                     last_msg_id = msg.id
+                    latest_msg_by_node[node_id] = msg.id
+                    node_proposed_action = f"Proceed with {len(research_payload.get('findings', []))} gathered findings"
+                    node_reasoning = msg.reasoning
+                    node_risk = msg.risk_level
                     self.state_store.update(
                         rid,
                         writer="orchestrator",
@@ -178,7 +217,7 @@ class Orchestrator:
                 elif node.agent_type == "reviewer":
                     msg = await self.reviewer.run(
                         run_id=rid,
-                        goal=goal,
+                        goal=f"{goal}{feedback_block}",
                         plan_payload=plan_payload,
                         research_payload=research_payload,
                         parent_id=last_msg_id,
@@ -191,6 +230,11 @@ class Orchestrator:
                     final_risk = review_payload["risk_level"]
                     action_to_execute = review_payload["proposed_action"]
                     last_msg_id = msg.id
+                    latest_msg_by_node[node_id] = msg.id
+                    node_proposed_action = action_to_execute
+                    node_reasoning = msg.reasoning
+                    node_risk = final_risk
+                    reviewer_requires_hitl = bool(review_payload.get("requires_hitl", False))
                     self.state_store.update(
                         rid,
                         writer="orchestrator",
@@ -198,7 +242,6 @@ class Orchestrator:
                         risk_level=final_risk,
                     )
 
-                    # Optional cross-agent claim verification pass (Part F)
                     if self.verifier is not None:
                         verification_summary = self.verifier.verify(
                             run_id=rid,
@@ -211,60 +254,10 @@ class Orchestrator:
                             verification=verification_summary,
                         )
 
-                    # HITL Gate Check (mandatory before any downstream executor)
-                    if self.hitl_engine is not None:
-                        gate_outcome = await self.hitl_engine.evaluate(
-                            run_id=rid,
-                            risk_level=final_risk,
-                            proposed_action=action_to_execute,
-                            reasoning=msg.reasoning,
-                            budget_state=guard.snapshot(),
-                            reviewer_requires_hitl=bool(review_payload.get("requires_hitl", False)),
-                            responder=hitl_responder,
-                        )
-                        decision_msg = AgentMessage(
-                            from_agent="orchestrator",
-                            to_agent="executor" if gate_outcome.decision != "reject" else "orchestrator",
-                            type="gate_decision",
-                            payload=GateDecisionPayload(
-                                gate_id=gate_outcome.gate_id,
-                                decision=gate_outcome.decision,
-                                decided_by=gate_outcome.decided_by,
-                                proposed_action=action_to_execute,
-                                edited_action=gate_outcome.edited_action,
-                                notes=gate_outcome.notes,
-                            ).model_dump(),
-                            reasoning=gate_outcome.notes or f"HITL gate outcome: {gate_outcome.decision}",
-                            risk_level=final_risk,
-                            parent_id=msg.id,
-                        )
-                        self._record_handoff(rid, decision_msg)
-                        last_msg_id = decision_msg.id
-
-                        if gate_outcome.decision == "reject":
-                            self.event_log.append(
-                                run_id=rid,
-                                event_type="run_rejected",
-                                agent="orchestrator",
-                                message=f"Run rejected at HITL gate by {gate_outcome.decided_by}",
-                                data={"gate_id": gate_outcome.gate_id, "notes": gate_outcome.notes},
-                            )
-                            return self.state_store.update(
-                                rid,
-                                writer="orchestrator",
-                                status="rejected",
-                                active_agent=None,
-                                pending_gate=None,
-                                stop_reason=gate_outcome.notes or "Rejected by human operator",
-                            )
-
-                        if gate_outcome.decision == "edit" and gate_outcome.edited_action:
-                            action_to_execute = gate_outcome.edited_action
-
                 elif node.agent_type == "executor":
                     msg = await self.executor.run(
                         run_id=rid,
-                        approved_action=action_to_execute,
+                        approved_action=f"{action_to_execute}{feedback_block}",
                         risk_level=final_risk,
                         research_payload=research_payload,
                         parent_id=last_msg_id,
@@ -273,6 +266,7 @@ class Orchestrator:
                     if msg.type == "degraded_fallback":
                         return self._finish_degraded(rid, msg.reasoning)
                     last_msg_id = msg.id
+                    latest_msg_by_node[node_id] = msg.id
                     exec_payload = dict(msg.payload)
                     if self.verifier is not None and verification_summary is not None:
                         exec_check = self.verifier.verify(
@@ -281,12 +275,96 @@ class Orchestrator:
                             findings=research_payload.get("findings", []),
                         )
                         exec_payload["result_summary"] = exec_check["final_text"]
+                        self.state_store.update(rid, writer="orchestrator", verification=exec_check)
+                    node_proposed_action = exec_payload.get("result_summary", action_to_execute)
+                    node_reasoning = msg.reasoning
+                    node_risk = msg.risk_level
+                    self.state_store.update(rid, writer="orchestrator", execution=exec_payload)
+
+                # Gate evaluation: automatic (on reviewer) OR user-placed manual_checkpoint on ANY node
+                if self.hitl_engine is not None and (node.agent_type == "reviewer" or node.manual_checkpoint):
+                    upstream = topo_order[: idx + 1]
+                    gate_outcome = await self.hitl_engine.evaluate(
+                        run_id=rid,
+                        risk_level=node_risk,
+                        proposed_action=node_proposed_action,
+                        reasoning=node_reasoning,
+                        budget_state=guard.snapshot(),
+                        reviewer_requires_hitl=reviewer_requires_hitl,
+                        force_gate=bool(node.manual_checkpoint),
+                        node_id=node_id,
+                        upstream_nodes=upstream,
+                        responder=hitl_responder,
+                    )
+                    if gate_outcome.decision != "auto_pass":
+                        decision_msg = AgentMessage(
+                            from_agent="orchestrator",
+                            to_agent="executor" if gate_outcome.decision in ("approve", "edit") else "orchestrator",
+                            type="gate_decision",
+                            payload=GateDecisionPayload(
+                                gate_id=gate_outcome.gate_id,
+                                decision="reject" if gate_outcome.decision == "send_back" else gate_outcome.decision,
+                                decided_by=gate_outcome.decided_by,
+                                proposed_action=node_proposed_action,
+                                edited_action=gate_outcome.edited_action,
+                                notes=gate_outcome.notes or gate_outcome.feedback,
+                            ).model_dump(),
+                            reasoning=gate_outcome.feedback or gate_outcome.notes or f"HITL gate outcome: {gate_outcome.decision}",
+                            risk_level=node_risk,
+                            parent_id=last_msg_id,
+                        )
+                        self._record_handoff(rid, decision_msg)
+                        last_msg_id = decision_msg.id
+
+                    if gate_outcome.decision == "reject":
+                        self.event_log.append(
+                            run_id=rid,
+                            event_type="run_rejected",
+                            agent="orchestrator",
+                            message=f"Run rejected at HITL gate by {gate_outcome.decided_by}",
+                            data={"gate_id": gate_outcome.gate_id, "notes": gate_outcome.notes},
+                        )
+                        return self.state_store.update(
+                            rid,
+                            writer="orchestrator",
+                            status="rejected",
+                            active_agent=None,
+                            pending_gate=None,
+                            stop_reason=gate_outcome.notes or "Rejected by human operator",
+                        )
+
+                    if gate_outcome.decision == "edit" and gate_outcome.edited_action:
+                        action_to_execute = gate_outcome.edited_action
+
+                    if gate_outcome.decision == "send_back":
+                        target_id = gate_outcome.rerun_from or node_id
+                        if target_id not in topo_order:
+                            target_id = node_id
+                        guard.consume_rerun(target_id)
+                        target_idx = topo_order.index(target_id)
+                        superseded_nodes = topo_order[target_idx : idx + 1]
+                        self._mark_superseded(rid, superseded_nodes, latest_msg_by_node, gate_outcome.feedback)
+                        revision_num += 1
+                        revisions.append(
+                            {
+                                "revision": revision_num,
+                                "sent_back_from": node_id,
+                                "rerun_from": target_id,
+                                "feedback": gate_outcome.feedback,
+                            }
+                        )
+                        feedback_by_node[target_id] = gate_outcome.feedback
                         self.state_store.update(
                             rid,
                             writer="orchestrator",
-                            verification=exec_check,
+                            revisions=list(revisions),
+                            status="running",
+                            pending_gate=None,
                         )
-                    self.state_store.update(rid, writer="orchestrator", execution=exec_payload)
+                        idx = target_idx
+                        continue
+
+                idx += 1
 
             self.event_log.append(
                 run_id=rid,

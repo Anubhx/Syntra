@@ -5,49 +5,23 @@ import { SolarIcon, StatusBadge } from "./Icons.jsx";
 export function HITLPanel({ gate, onDecision, disabled = false }) {
   const [editedAction, setEditedAction] = useState("");
   const [notes, setNotes] = useState("");
+  const [feedback, setFeedback] = useState("");
+  const [rerunFrom, setRerunFrom] = useState("");
   const [error, setError] = useState("");
 
   useEffect(() => {
     setEditedAction(gate ? gate.proposed_action : "");
     setNotes("");
+    setFeedback("");
+    setRerunFrom(gate?.node_id || "");
     setError("");
   }, [gate]);
 
   if (!gate) {
-    return (
-      <motion.section
-        className="card col-span-4"
-        aria-labelledby="hitl-title"
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1], delay: 0.1 }}
-      >
-        <div className="card-header">
-          <div className="card-title-group">
-            <div className="card-icon">
-              <SolarIcon name="shield-user-bold-duotone" size={20} />
-            </div>
-            <div>
-              <h2 id="hitl-title">HITL Approval Gate</h2>
-              <span className="card-sub">Before Executor acts</span>
-            </div>
-          </div>
-          <StatusBadge variant="ok" label="Clear" />
-        </div>
-
-        <div className="empty-state">
-          <div className="empty-state-icon">
-            <SolarIcon name="shield-check-bold-duotone" size={24} />
-          </div>
-          <h3>No action awaiting approval</h3>
-          <p>
-            Low-risk plans auto-pass with an audit log entry. Medium and
-            high-risk actions pause here for operator review.
-          </p>
-        </div>
-      </motion.section>
-    );
+    return null;
   }
+
+  const upstreamNodes = gate.upstream_nodes || [];
 
   const handleEdit = () => {
     if (!editedAction.trim()) {
@@ -60,6 +34,21 @@ export function HITLPanel({ gate, onDecision, disabled = false }) {
       decision: "edit",
       edited_action: editedAction.trim(),
       notes: notes.trim() || "Edited before approval",
+    });
+  };
+
+  const handleSendBack = () => {
+    if (!feedback.trim()) {
+      setError("Feedback is required when sending work back for revision.");
+      return;
+    }
+    setError("");
+    onDecision({
+      gate_id: gate.gate_id,
+      decision: "send_back",
+      feedback: feedback.trim(),
+      rerun_from: rerunFrom || gate.node_id,
+      notes: feedback.trim(),
     });
   };
 
@@ -77,7 +66,9 @@ export function HITLPanel({ gate, onDecision, disabled = false }) {
             <SolarIcon name="shield-warning-bold-duotone" size={20} />
           </div>
           <div>
-            <h2 id="hitl-title">HITL Approval Gate</h2>
+            <h2 id="hitl-title">
+              {gate.manual_checkpoint ? "Manual Checkpoint" : "HITL Approval Gate"}
+            </h2>
             <span className="card-sub mono">gate {gate.gate_id}</span>
           </div>
         </div>
@@ -123,6 +114,39 @@ export function HITLPanel({ gate, onDecision, disabled = false }) {
         />
       </div>
 
+      <div>
+        <label className="field-label" htmlFor="hitl-feedback-input">
+          Revision feedback (required for Send back)
+        </label>
+        <textarea
+          id="hitl-feedback-input"
+          className="textarea"
+          placeholder="Explain what should be revised before rerunning"
+          value={feedback}
+          onChange={(e) => setFeedback(e.target.value)}
+        />
+      </div>
+
+      {upstreamNodes.length > 0 && (
+        <div>
+          <label className="field-label" htmlFor="hitl-rerun-select">
+            Rerun from node
+          </label>
+          <select
+            id="hitl-rerun-select"
+            className="goal-input goal-input-plain"
+            value={rerunFrom}
+            onChange={(e) => setRerunFrom(e.target.value)}
+          >
+            {upstreamNodes.map((nid) => (
+              <option key={nid} value={nid}>
+                {nid}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
       {error && (
         <p role="alert" className="card-sub" style={{ color: "var(--status-high-ink)" }}>
           {error}
@@ -155,6 +179,16 @@ export function HITLPanel({ gate, onDecision, disabled = false }) {
         >
           <SolarIcon name="pen-new-square-linear" size={16} />
           <span>Edit &amp; Approve</span>
+        </motion.button>
+        <motion.button
+          whileTap={{ scale: 0.97 }}
+          type="button"
+          className="btn"
+          disabled={disabled}
+          onClick={handleSendBack}
+        >
+          <SolarIcon name="restart-linear" size={16} />
+          <span>Send back</span>
         </motion.button>
         <motion.button
           whileTap={{ scale: 0.97 }}

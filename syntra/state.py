@@ -38,6 +38,7 @@ class RunState(BaseModel):
     verification: dict[str, Any] | None = None
     execution: dict[str, Any] | None = None
     pending_gate: dict[str, Any] | None = None
+    revisions: list[dict[str, Any]] = Field(default_factory=list)
     messages: list[AgentMessage] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)

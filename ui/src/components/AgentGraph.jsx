@@ -194,6 +194,16 @@ export function AgentGraph({ activeAgent, runStatus }) {
     setRfEdges((prev) => prev.filter((e) => e.source !== id && e.target !== id));
   };
 
+  const handleToggleCheckpoint = (id) => {
+    setRfNodes((prev) =>
+      prev.map((n) =>
+        n.id === id
+          ? { ...n, data: { ...n.data, manual_checkpoint: !n.data.manual_checkpoint } }
+          : n
+      )
+    );
+  };
+
   const handleSaveFlow = async () => {
     const payload = {
       version: flowVersion,
@@ -201,6 +211,7 @@ export function AgentGraph({ activeAgent, runStatus }) {
         id: n.id,
         agent_type: n.data.agent_type,
         position: { x: Math.round(n.position.x), y: Math.round(n.position.y) },
+        manual_checkpoint: Boolean(n.data.manual_checkpoint),
         config: {},
       })),
       edges: rfEdges.map((e) => ({ id: e.id, source: e.source, target: e.target })),
@@ -349,9 +360,19 @@ export function AgentGraph({ activeAgent, runStatus }) {
                 <ul className="event-list" style={{ maxHeight: "200px" }}>
                   {rfNodes.map((n) => (
                     <li key={n.id} className="key-row">
-                      <span className="mono" style={{ fontSize: "13px" }}>
-                        {n.id} ({n.data.agent_type})
-                      </span>
+                      <div>
+                        <div className="mono" style={{ fontSize: "13px" }}>
+                          {n.id} ({n.data.agent_type})
+                        </div>
+                        <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "var(--ink-secondary)", marginTop: "4px" }}>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(n.data.manual_checkpoint)}
+                            onChange={() => handleToggleCheckpoint(n.id)}
+                          />
+                          <span>Pause here for my review</span>
+                        </label>
+                      </div>
                       <button
                         type="button"
                         className="btn btn-danger"

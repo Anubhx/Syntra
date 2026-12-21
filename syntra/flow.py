@@ -46,6 +46,7 @@ class FlowNode(BaseModel):
     id: str = Field(..., min_length=1, max_length=64)
     agent_type: AgentRegistryType
     position: FlowPosition = Field(default_factory=FlowPosition)
+    manual_checkpoint: bool = False
     config: dict[str, Any] = Field(default_factory=dict)
 
 

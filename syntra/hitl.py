@@ -1,4 +1,4 @@
-"""Configurable Human-in-the-Loop (HITL) Gate Engine for Syntra."""
+"""Configurable Human-in-the-Loop (HITL) Gate Engine with manual checkpoints & send-back."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from syntra.event_log import EventLog
 from syntra.state import StateStore
 
 GateMode = Literal["auto", "gate"]
-GateDecisionType = Literal["approve", "reject", "edit", "auto_pass"]
+GateDecisionType = Literal["approve", "reject", "edit", "send_back", "auto_pass"]
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "hitl_gates.yaml"
 
@@ -43,6 +43,9 @@ class GateContext(BaseModel):
     gate_id: str = Field(default_factory=lambda: new_id("gate"))
     run_id: str
     checkpoint: str
+    node_id: str | None = None
+    manual_checkpoint: bool = False
+    upstream_nodes: list[str] = Field(default_factory=list)
     risk_level: RiskLevel
     proposed_action: str
     reasoning: str
@@ -58,6 +61,8 @@ class GateOutcome(BaseModel):
     decision: GateDecisionType
     decided_by: str
     edited_action: str | None = None
+    feedback: str = ""
+    rerun_from: str | None = None
     notes: str = ""
     decided_at: datetime = Field(default_factory=utc_now)
     context: GateContext
@@ -65,23 +70,27 @@ class GateOutcome(BaseModel):
 
 class HumanResponder(Protocol):
     async def decide(self, context: GateContext) -> dict[str, Any]:
-        """Return dict with keys: decision, decided_by, optional edited_action, optional notes."""
+        """Return dict with decision, decided_by, optional edited_action, feedback, rerun_from, notes."""
 
 
 class ScriptedHumanResponder:
-    """Headless test double that returns a pre-scripted approve/reject/edit decision."""
+    """Headless test double supporting approve/reject/edit/send_back decisions."""
 
     def __init__(
         self,
         *,
-        decision: Literal["approve", "reject", "edit"],
+        decision: Literal["approve", "reject", "edit", "send_back"],
         decided_by: str = "scripted_human",
         edited_action: str | None = None,
+        feedback: str = "",
+        rerun_from: str | None = None,
         notes: str = "",
     ) -> None:
         self.decision = decision
         self.decided_by = decided_by
         self.edited_action = edited_action
+        self.feedback = feedback
+        self.rerun_from = rerun_from
         self.notes = notes
         self.seen_contexts: list[GateContext] = []
 
@@ -91,12 +100,14 @@ class ScriptedHumanResponder:
             "decision": self.decision,
             "decided_by": self.decided_by,
             "edited_action": self.edited_action,
+            "feedback": self.feedback,
+            "rerun_from": self.rerun_from,
             "notes": self.notes,
         }
 
 
 class HITLGateEngine:
-    """Evaluates risk-tier policies, pauses only the affected run, and logs every outcome."""
+    """Evaluates risk-tier policies + manual checkpoints, pauses only the affected run."""
 
     def __init__(
         self,
@@ -119,13 +130,17 @@ class HITLGateEngine:
         self,
         *,
         gate_id: str,
-        decision: Literal["approve", "reject", "edit"],
+        decision: Literal["approve", "reject", "edit", "send_back"],
         decided_by: str = "human_operator",
         edited_action: str | None = None,
+        feedback: str = "",
+        rerun_from: str | None = None,
         notes: str = "",
     ) -> bool:
         if decision == "edit" and not (edited_action and edited_action.strip()):
             raise ValueError("edited_action must be non-empty when decision='edit'.")
+        if decision == "send_back" and not feedback.strip():
+            raise ValueError("feedback is mandatory when decision='send_back'.")
         fut = self._waiters.get(gate_id)
         if fut is None or fut.done():
             return False
@@ -134,6 +149,8 @@ class HITLGateEngine:
                 "decision": decision,
                 "decided_by": decided_by,
                 "edited_action": edited_action,
+                "feedback": feedback.strip(),
+                "rerun_from": rerun_from,
                 "notes": notes,
             }
         )
@@ -158,18 +175,24 @@ class HITLGateEngine:
         reasoning: str,
         budget_state: dict[str, Any],
         reviewer_requires_hitl: bool = False,
+        force_gate: bool = False,
+        node_id: str | None = None,
+        upstream_nodes: list[str] | None = None,
         responder: HumanResponder | None = None,
     ) -> GateOutcome:
         context = GateContext(
             run_id=run_id,
-            checkpoint=self.config.checkpoint,
+            checkpoint=f"manual:{node_id}" if force_gate and node_id else self.config.checkpoint,
+            node_id=node_id,
+            manual_checkpoint=force_gate,
+            upstream_nodes=list(upstream_nodes or []),
             risk_level=risk_level,
             proposed_action=proposed_action,
             reasoning=reasoning,
             budget_state=budget_state,
         )
         mode = self.config.policies.get(risk_level, "gate")
-        should_gate = reviewer_requires_hitl or (mode == "gate")
+        should_gate = reviewer_requires_hitl or force_gate or (mode == "gate")
 
         if not should_gate:
             outcome = GateOutcome(
@@ -188,7 +211,6 @@ class HITLGateEngine:
             )
             return outcome
 
-        # Pause only this run
         self._pending[context.gate_id] = context
         if self.state_store is not None:
             try:
@@ -204,7 +226,7 @@ class HITLGateEngine:
         self._log(
             run_id,
             "hitl_gate_paused",
-            f"Run paused at HITL gate ({risk_level} risk): {proposed_action}",
+            f"Run paused at {'manual checkpoint' if force_gate else 'HITL gate'} ({risk_level} risk): {proposed_action}",
             context.model_dump(mode="json"),
         )
 
@@ -223,9 +245,14 @@ class HITLGateEngine:
         decision = raw_decision["decision"]
         decided_by = raw_decision.get("decided_by", "human_operator")
         edited_action = raw_decision.get("edited_action")
-        notes = raw_decision.get("notes", "")
+        feedback = str(raw_decision.get("feedback", "")).strip()
+        rerun_from = raw_decision.get("rerun_from") or node_id
+        notes = raw_decision.get("notes", "") or feedback
+
         if decision == "edit" and not (edited_action and edited_action.strip()):
             raise ValueError("decision='edit' requires a non-empty edited_action.")
+        if decision == "send_back" and not feedback:
+            raise ValueError("feedback is mandatory when decision='send_back'.")
 
         outcome = GateOutcome(
             gate_id=context.gate_id,
@@ -233,6 +260,8 @@ class HITLGateEngine:
             decision=decision,
             decided_by=decided_by,
             edited_action=edited_action,
+            feedback=feedback,
+            rerun_from=rerun_from if decision == "send_back" else None,
             notes=notes,
             context=context,
         )
