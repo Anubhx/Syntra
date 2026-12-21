@@ -37,7 +37,7 @@ app.add_middleware(
 
 class StartRunRequest(BaseModel):
     goal: str = Field(..., min_length=3, max_length=500)
-    mode: Literal["demo", "live"] = "demo"
+    mode: Literal["auto", "demo", "live"] = "auto"
     risk_profile: Literal["low", "high"] = "high"
 
 
@@ -246,7 +246,11 @@ async def replay_run(run_id: str) -> dict[str, str]:
 
 @app.post("/api/runs")
 async def start_run(req: StartRunRequest) -> dict[str, Any]:
-    if req.mode == "live" and runtime.live_client is not None:
+    use_live = (
+        (req.mode == "live" and runtime.live_client is not None)
+        or (req.mode == "auto" and runtime.live_client is not None)
+    )
+    if use_live and runtime.live_client is not None:
         client = runtime.live_client
     else:
         client = runtime._build_demo_client(risk_profile=req.risk_profile)
@@ -262,11 +266,18 @@ async def start_run(req: StartRunRequest) -> dict[str, Any]:
     run_id = run_state.run_id
 
     async def _runner() -> None:
-        await orch.run(req.goal, run_id=run_id)
+        final_state = await orch.run(req.goal, run_id=run_id)
+        if use_live:
+            runtime.usage.record(
+                run_id=run_id,
+                agent="live_pipeline",
+                prompt_tokens=max(1, len(final_state.goal) // 2),
+                completion_tokens=max(1, len(str(final_state.execution or "")) // 4),
+            )
 
     task = asyncio.create_task(_runner())
     runtime._tasks[run_id] = task
-    return {"run_id": run_id, "status": "started", "mode": "live" if client is runtime.live_client else "demo"}
+    return {"run_id": run_id, "status": "started", "mode": "live" if use_live else "demo"}
 
 
 @app.get("/api/gates")
@@ -293,7 +304,7 @@ async def submit_gate_decision(gate_id: str, req: GateDecisionRequest) -> dict[s
 
 @app.get("/api/keys/status")
 async def keys_status() -> dict[str, Any]:
-    client = runtime.demo_client
+    client = runtime.live_client or runtime.demo_client
     snap = client.status_snapshot()
     snap["live_keys_configured"] = runtime.live_client is not None
     snap["usage"] = runtime.usage.snapshot_all()

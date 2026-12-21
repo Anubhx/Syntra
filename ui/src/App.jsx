@@ -20,12 +20,14 @@ const DEFAULT_SNAPSHOT = {
 };
 
 export default function App() {
-  const [goal, setGoal] = useState("Promote updated 4-key rate-limit policy");
+  const [goal, setGoal] = useState("Find top Indian cuisine date-night restaurants in Bengaluru");
   const [events, setEvents] = useState([]);
   const [activeAgent, setActiveAgent] = useState(null);
   const [runStatus, setRunStatus] = useState("idle");
+  const [latestRun, setLatestRun] = useState(null);
   const [pendingGate, setPendingGate] = useState(null);
   const [keySnapshot, setKeySnapshot] = useState(DEFAULT_SNAPSHOT);
+  const [runMode, setRunMode] = useState("auto");
   const [busy, setBusy] = useState(false);
 
   const pollStatus = useCallback(async () => {
@@ -46,6 +48,7 @@ export default function App() {
         const runs = await runsRes.json();
         const latest = runs[runs.length - 1];
         if (latest) {
+          setLatestRun(latest);
           setActiveAgent(latest.active_agent);
           setRunStatus(latest.status);
         }
@@ -98,10 +101,16 @@ export default function App() {
     if (!goal.trim()) return;
     setBusy(true);
     try {
+      const effectiveMode =
+        runMode === "auto"
+          ? keySnapshot.live_keys_configured
+            ? "live"
+            : "demo"
+          : runMode;
       await fetch("/api/runs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ goal: goal.trim(), mode: "demo", risk_profile: riskProfile }),
+        body: JSON.stringify({ goal: goal.trim(), mode: effectiveMode, risk_profile: riskProfile }),
       });
       await pollStatus();
     } finally {
@@ -196,6 +205,24 @@ export default function App() {
                 />
               </div>
               <div className="command-actions">
+                <div className="radix-tabs-list" role="group" aria-label="Execution mode">
+                  <button
+                    type="button"
+                    className="radix-tab-trigger"
+                    data-state={runMode === "auto" || runMode === "live" ? "active" : "inactive"}
+                    onClick={() => setRunMode("live")}
+                  >
+                    Live
+                  </button>
+                  <button
+                    type="button"
+                    className="radix-tab-trigger"
+                    data-state={runMode === "demo" ? "active" : "inactive"}
+                    onClick={() => setRunMode("demo")}
+                  >
+                    Demo
+                  </button>
+                </div>
                 <motion.button
                   whileTap={{ scale: 0.97 }}
                   type="button"
@@ -203,24 +230,55 @@ export default function App() {
                   disabled={busy}
                   onClick={() => startRun("high")}
                 >
-                  <SolarIcon name="shield-warning-linear" size={17} />
-                  <span>Run High-Risk</span>
-                </motion.button>
-                <motion.button
-                  whileTap={{ scale: 0.97 }}
-                  type="button"
-                  className="btn"
-                  disabled={busy}
-                  onClick={() => startRun("low")}
-                >
                   <SolarIcon name="play-linear" size={17} />
-                  <span>Run Low-Risk</span>
+                  <span>Run Goal</span>
                 </motion.button>
               </div>
             </motion.section>
 
             <AgentGraph activeAgent={activeAgent} runStatus={runStatus} />
             <HITLPanel gate={pendingGate} onDecision={handleDecision} disabled={busy} />
+
+            {latestRun && (latestRun.research || latestRun.execution) && (
+              <section className="card col-span-12" aria-labelledby="run-output-title">
+                <div className="card-header">
+                  <div className="card-title-group">
+                    <div className="card-icon">
+                      <SolarIcon name="document-text-bold-duotone" size={20} />
+                    </div>
+                    <div>
+                      <h2 id="run-output-title">Run Output</h2>
+                      <span className="card-sub mono">{latestRun.goal}</span>
+                    </div>
+                  </div>
+                  <StatusBadge
+                    variant={latestRun.status === "completed" ? "ok" : latestRun.status === "rejected" ? "high" : "running"}
+                    label={latestRun.status}
+                  />
+                </div>
+                {latestRun.execution?.result_summary && (
+                  <div className="hitl-action-box">
+                    <span className="field-label">Executor Result</span>
+                    <div>{latestRun.execution.result_summary}</div>
+                  </div>
+                )}
+                {latestRun.research?.findings?.length > 0 && (
+                  <div className="findings-grid">
+                    {latestRun.research.findings.map((f, i) => (
+                      <article key={`${f.topic}-${i}`} className="finding-card">
+                        <div className="finding-head">
+                          <strong>{f.topic}</strong>
+                          <span className="badge badge-ok mono">{Math.round((f.confidence ?? 0) * 100)}%</span>
+                        </div>
+                        <p className="finding-body">{f.summary}</p>
+                        <span className="card-sub mono">source: {f.source}</span>
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
+
             <EventLogPanel events={events} />
             <KeyRotationPanel snapshot={keySnapshot} />
           </main>
