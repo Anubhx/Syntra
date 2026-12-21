@@ -1,44 +1,33 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { MotionConfig, motion } from "framer-motion";
+import { MotionConfig, motion, AnimatePresence } from "framer-motion";
 import { AgentGraph } from "./components/AgentGraph.jsx";
+import { ConfidenceBadge } from "./components/ConfidenceBadge.jsx";
 import { EventLogPanel } from "./components/EventLogPanel.jsx";
 import { HITLPanel } from "./components/HITLPanel.jsx";
 import { SolarIcon, StatusBadge } from "./components/Icons.jsx";
-import { KeyRotationPanel } from "./components/KeyRotationPanel.jsx";
-
-const DEFAULT_SNAPSHOT = {
-  model: "gemini-3.5-flash-lite",
-  limits_per_key: { rpm: 15, tpm: 250000, rpd: 500 },
-  cache: { hits: 0, misses: 0 },
-  usage: { total_calls: 0, total_tokens: 0, runs_tracked: 0 },
-  keys: [
-    { slot: 1, masked_id: "****1001", status: "available", total_calls: 0, total_rotations: 0, cooldown_remaining_s: 0 },
-    { slot: 2, masked_id: "****2002", status: "available", total_calls: 0, total_rotations: 0, cooldown_remaining_s: 0 },
-    { slot: 3, masked_id: "****3003", status: "available", total_calls: 0, total_rotations: 0, cooldown_remaining_s: 0 },
-    { slot: 4, masked_id: "****4004", status: "available", total_calls: 0, total_rotations: 0, cooldown_remaining_s: 0 },
-  ],
-};
+import { SystemHealthBadge } from "./components/SystemHealthBadge.jsx";
 
 export default function App() {
-  const [goal, setGoal] = useState("Find top Indian cuisine date-night restaurants in Bengaluru");
+  const [goal, setGoal] = useState("");
   const [events, setEvents] = useState([]);
   const [activeAgent, setActiveAgent] = useState(null);
   const [runStatus, setRunStatus] = useState("idle");
   const [latestRun, setLatestRun] = useState(null);
   const [pendingGate, setPendingGate] = useState(null);
-  const [keySnapshot, setKeySnapshot] = useState(DEFAULT_SNAPSHOT);
-  const [runMode, setRunMode] = useState("auto");
+  const [health, setHealth] = useState({ status: "ok" });
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
 
   const pollStatus = useCallback(async () => {
     try {
-      const [keysRes, gatesRes, runsRes] = await Promise.all([
-        fetch("/api/keys/status"),
+      const [healthRes, gatesRes, runsRes] = await Promise.all([
+        fetch("/api/system/health"),
         fetch("/api/gates"),
         fetch("/api/runs"),
       ]);
-      if (keysRes.ok) {
-        setKeySnapshot(await keysRes.json());
+      if (healthRes.ok) {
+        setHealth(await healthRes.json());
       }
       if (gatesRes.ok) {
         const gates = await gatesRes.json();
@@ -54,7 +43,7 @@ export default function App() {
         }
       }
     } catch {
-      // Backend offline (preview or unit test) — keep local state intact
+      // Backend offline (preview or unit test)
     }
   }, []);
 
@@ -97,22 +86,24 @@ export default function App() {
     };
   }, [pollStatus]);
 
-  const startRun = async (riskProfile) => {
+  const startRun = async (e) => {
+    e?.preventDefault();
     if (!goal.trim()) return;
     setBusy(true);
+    setErrorMsg("");
     try {
-      const effectiveMode =
-        runMode === "auto"
-          ? keySnapshot.live_keys_configured
-            ? "live"
-            : "demo"
-          : runMode;
-      await fetch("/api/runs", {
+      const res = await fetch("/api/runs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ goal: goal.trim(), mode: effectiveMode, risk_profile: riskProfile }),
+        body: JSON.stringify({ goal: goal.trim(), mode: "auto" }),
       });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        setErrorMsg(body.detail || `Request failed (${res.status})`);
+      }
       await pollStatus();
+    } catch {
+      setErrorMsg("Unable to reach the Syntra server.");
     } finally {
       setBusy(false);
     }
@@ -140,16 +131,17 @@ export default function App() {
     }
   };
 
-  const roleMarkers = [
-    { id: "planner", label: "P", title: "Planner" },
-    { id: "researcher", label: "R", title: "Researcher" },
-    { id: "reviewer", label: "V", title: "Reviewer" },
-  ];
+  const hasResult = Boolean(latestRun && (latestRun.execution || latestRun.research));
+  const verification = latestRun?.verification || null;
+  const pdfUrl =
+    latestRun && latestRun.status === "completed"
+      ? `/api/runs/${latestRun.run_id}/report.pdf`
+      : null;
 
   return (
     <MotionConfig reducedMotion="user">
       <div className="app-shell">
-        <div className="console-container">
+        <div className="console-container console-focused">
           <header className="topbar">
             <div className="brand">
               <div className="brand-mark" aria-hidden="true">
@@ -162,31 +154,15 @@ export default function App() {
             </div>
 
             <div className="topbar-meta">
-              <div className="role-cluster" aria-label="Four active agent roles">
-                {roleMarkers.map((role) => (
-                  <span
-                    key={role.id}
-                    className={`role-chip mono${activeAgent === role.id ? " is-active" : ""}`}
-                    title={role.title}
-                  >
-                    {role.label}
-                  </span>
-                ))}
-                <span className="role-chip role-chip-extra mono" title="Executor">
-                  +1
-                </span>
-              </div>
-              <StatusBadge
-                variant={keySnapshot.live_keys_configured ? "ok" : "warn"}
-                label={keySnapshot.live_keys_configured ? "Keys Loaded" : "Demo Pool"}
-              />
+              <SystemHealthBadge health={health} />
             </div>
           </header>
 
-          <main className="console-grid">
-            <motion.section
-              className="command-bar col-span-12"
+          <main className="primary-stack">
+            <motion.form
+              className="command-bar"
               aria-label="Start orchestration run"
+              onSubmit={startRun}
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
@@ -201,74 +177,90 @@ export default function App() {
                   aria-label="Run goal"
                   value={goal}
                   onChange={(e) => setGoal(e.target.value)}
-                  placeholder="Describe a goal for Syntra’s agent pipeline"
+                  placeholder="What do you want Syntra to accomplish?"
                 />
               </div>
               <div className="command-actions">
-                <div className="radix-tabs-list" role="group" aria-label="Execution mode">
-                  <button
-                    type="button"
-                    className="radix-tab-trigger"
-                    data-state={runMode === "auto" || runMode === "live" ? "active" : "inactive"}
-                    onClick={() => setRunMode("live")}
-                  >
-                    Live
-                  </button>
-                  <button
-                    type="button"
-                    className="radix-tab-trigger"
-                    data-state={runMode === "demo" ? "active" : "inactive"}
-                    onClick={() => setRunMode("demo")}
-                  >
-                    Demo
-                  </button>
-                </div>
                 <motion.button
                   whileTap={{ scale: 0.97 }}
-                  type="button"
+                  type="submit"
                   className="btn btn-primary"
-                  disabled={busy}
-                  onClick={() => startRun("high")}
+                  disabled={busy || !goal.trim()}
                 >
                   <SolarIcon name="play-linear" size={17} />
-                  <span>Run Goal</span>
+                  <span>{busy ? "Running…" : "Run"}</span>
                 </motion.button>
               </div>
-            </motion.section>
+            </motion.form>
 
-            <AgentGraph activeAgent={activeAgent} runStatus={runStatus} />
-            <HITLPanel gate={pendingGate} onDecision={handleDecision} disabled={busy} />
+            {errorMsg && (
+              <div className="badge badge-high" role="alert">
+                <SolarIcon name="danger-triangle-linear" size={14} />
+                <span>{errorMsg}</span>
+              </div>
+            )}
 
-            {latestRun && (latestRun.research || latestRun.execution) && (
-              <section className="card col-span-12" aria-labelledby="run-output-title">
+            {/* HITL Approval Gate renders ONLY when a gate is actively pending */}
+            {pendingGate && (
+              <HITLPanel gate={pendingGate} onDecision={handleDecision} disabled={busy} />
+            )}
+
+            {/* Primary Result Card */}
+            {hasResult && (
+              <motion.section
+                className="card card-primary"
+                aria-labelledby="run-output-title"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
+              >
                 <div className="card-header">
                   <div className="card-title-group">
                     <div className="card-icon">
                       <SolarIcon name="document-text-bold-duotone" size={20} />
                     </div>
                     <div>
-                      <h2 id="run-output-title">Run Output</h2>
+                      <h2 id="run-output-title">Result</h2>
                       <span className="card-sub mono">{latestRun.goal}</span>
                     </div>
                   </div>
-                  <StatusBadge
-                    variant={latestRun.status === "completed" ? "ok" : latestRun.status === "rejected" ? "high" : "running"}
-                    label={latestRun.status}
-                  />
+                  <div className="result-header-badges">
+                    <ConfidenceBadge verification={verification} />
+                    <StatusBadge
+                      variant={
+                        latestRun.status === "completed"
+                          ? "ok"
+                          : latestRun.status === "rejected"
+                          ? "high"
+                          : "running"
+                      }
+                      label={latestRun.status}
+                    />
+                    {pdfUrl && (
+                      <a href={pdfUrl} className="btn" download>
+                        <SolarIcon name="download-minimalistic-linear" size={16} />
+                        <span>Download PDF</span>
+                      </a>
+                    )}
+                  </div>
                 </div>
+
                 {latestRun.execution?.result_summary && (
                   <div className="hitl-action-box">
-                    <span className="field-label">Executor Result</span>
+                    <span className="field-label">Final Answer</span>
                     <div>{latestRun.execution.result_summary}</div>
                   </div>
                 )}
+
                 {latestRun.research?.findings?.length > 0 && (
                   <div className="findings-grid">
                     {latestRun.research.findings.map((f, i) => (
                       <article key={`${f.topic}-${i}`} className="finding-card">
                         <div className="finding-head">
                           <strong>{f.topic}</strong>
-                          <span className="badge badge-ok mono">{Math.round((f.confidence ?? 0) * 100)}%</span>
+                          <span className="badge badge-ok mono">
+                            {Math.round((f.confidence ?? 0) * 100)}%
+                          </span>
                         </div>
                         <p className="finding-body">{f.summary}</p>
                         <span className="card-sub mono">source: {f.source}</span>
@@ -276,11 +268,58 @@ export default function App() {
                     ))}
                   </div>
                 )}
+              </motion.section>
+            )}
+
+            {!hasResult && !pendingGate && (
+              <section className="empty-state primary-empty" aria-label="Ready prompt">
+                <div className="empty-state-icon">
+                  <SolarIcon name="compass-bold-duotone" size={24} />
+                </div>
+                <h3>Ready for any goal</h3>
+                <p>
+                  Enter a task above and click Run. Syntra plans, researches,
+                  verifies claims, pauses for approval on high-risk actions, and
+                  shows the final answer here.
+                </p>
               </section>
             )}
 
-            <EventLogPanel events={events} />
-            <KeyRotationPanel snapshot={keySnapshot} />
+            {/* Single collapsed-by-default disclosure for Agent Graph & Event Log */}
+            <div className="details-disclosure">
+              <button
+                type="button"
+                className="btn details-toggle"
+                aria-expanded={detailsOpen}
+                aria-controls="run-details-region"
+                onClick={() => setDetailsOpen((prev) => !prev)}
+              >
+                <SolarIcon
+                  name={detailsOpen ? "alt-arrow-up-linear" : "alt-arrow-down-linear"}
+                  size={16}
+                />
+                <span>Run details</span>
+                {events.length > 0 && (
+                  <span className="badge badge-running mono">{events.length} events</span>
+                )}
+              </button>
+
+              <AnimatePresence initial={false}>
+                {detailsOpen && (
+                  <motion.div
+                    id="run-details-region"
+                    className="console-grid details-grid"
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: "auto" }}
+                    exit={{ opacity: 0, height: 0 }}
+                    transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                  >
+                    <AgentGraph activeAgent={activeAgent} runStatus={runStatus} />
+                    <EventLogPanel events={events} />
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
           </main>
         </div>
       </div>

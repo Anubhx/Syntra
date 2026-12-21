@@ -4,10 +4,12 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import fs from "node:fs";
 import path from "node:path";
+import App from "./App.jsx";
 import { AgentGraph } from "./components/AgentGraph.jsx";
+import { ConfidenceBadge } from "./components/ConfidenceBadge.jsx";
 import { HITLPanel } from "./components/HITLPanel.jsx";
 import { EventLogPanel } from "./components/EventLogPanel.jsx";
-import { KeyRotationPanel } from "./components/KeyRotationPanel.jsx";
+import { SystemHealthBadge } from "./components/SystemHealthBadge.jsx";
 
 const SAMPLE_GATE = {
   gate_id: "gate_abc123",
@@ -18,6 +20,53 @@ const SAMPLE_GATE = {
   reasoning: "Modifies production fallback behavior.",
   budget_state: { steps_used: 3, max_steps: 12 },
 };
+
+describe("Stage 11a — Simplified Primary View", () => {
+  it("hides Agent Graph, Event Log, HITL gate, and key-rotation rows by default until Run details is opened", async () => {
+    render(<App />);
+    // Default collapsed view
+    expect(screen.getByRole("textbox", { name: /Run goal/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Run" })).toBeInTheDocument();
+    expect(screen.queryByText("Agent Graph")).not.toBeInTheDocument();
+    expect(screen.queryByText("Event Log")).not.toBeInTheDocument();
+    expect(screen.queryByText("Gemini Key Rotation")).not.toBeInTheDocument();
+    expect(screen.queryByText("HITL Approval Gate")).not.toBeInTheDocument();
+
+    // Open Run details disclosure
+    await userEvent.click(screen.getByRole("button", { name: /Run details/i }));
+    expect(screen.getByText("Agent Graph")).toBeInTheDocument();
+    expect(screen.getByText("Event Log")).toBeInTheDocument();
+    // Key rotation internals stay hidden even when Run details is open
+    expect(screen.queryByText("Gemini Key Rotation")).not.toBeInTheDocument();
+  });
+
+  it("renders collapsed SystemHealthBadge cleanly for ok and degraded/blocked", () => {
+    const { rerender } = render(<SystemHealthBadge health={{ status: "ok" }} />);
+    expect(screen.getByLabelText("System health: ok")).toBeInTheDocument();
+
+    rerender(<SystemHealthBadge health={{ status: "degraded" }} />);
+    expect(screen.getByText("Degraded capacity")).toBeInTheDocument();
+
+    rerender(<SystemHealthBadge health={{ status: "blocked" }} />);
+    expect(screen.getByText("Service unavailable")).toBeInTheDocument();
+  });
+
+  it("renders ConfidenceBadge with icon + word + percentage", () => {
+    const { rerender } = render(
+      <ConfidenceBadge
+        verification={{ verified_claims: 3, total_claims: 3, flagged_claims: 0, confidence: 1 }}
+      />
+    );
+    expect(screen.getByText(/Verified \(100%\)/i)).toBeInTheDocument();
+
+    rerender(
+      <ConfidenceBadge
+        verification={{ verified_claims: 2, total_claims: 3, flagged_claims: 1, confidence: 0.667 }}
+      />
+    );
+    expect(screen.getByText(/Partially verified — 1 claim unconfirmed/i)).toBeInTheDocument();
+  });
+});
 
 describe("AgentGraph (ReactFlow)", () => {
   it("renders all four custom agent nodes inside ReactFlow", () => {
@@ -32,18 +81,14 @@ describe("AgentGraph (ReactFlow)", () => {
 });
 
 describe("HITLPanel outcomes", () => {
-  it("submits approve decision with gate_id", async () => {
+  it("submits approve, edit, and reject decisions", async () => {
     const onDecision = vi.fn();
     render(<HITLPanel gate={SAMPLE_GATE} onDecision={onDecision} />);
     await userEvent.click(screen.getByRole("button", { name: "Approve" }));
     expect(onDecision).toHaveBeenCalledWith(
       expect.objectContaining({ gate_id: "gate_abc123", decision: "approve" })
     );
-  });
 
-  it("submits edited action on Edit & Approve", async () => {
-    const onDecision = vi.fn();
-    render(<HITLPanel gate={SAMPLE_GATE} onDecision={onDecision} />);
     const textarea = screen.getByLabelText(/Edit action/i);
     await userEvent.clear(textarea);
     await userEvent.type(textarea, "Apply to canary pool first");
@@ -55,11 +100,7 @@ describe("HITLPanel outcomes", () => {
         edited_action: "Apply to canary pool first",
       })
     );
-  });
 
-  it("submits reject decision with notes", async () => {
-    const onDecision = vi.fn();
-    render(<HITLPanel gate={SAMPLE_GATE} onDecision={onDecision} />);
     await userEvent.type(screen.getByLabelText(/Operator notes/i), "Needs canary run");
     await userEvent.click(screen.getByRole("button", { name: "Reject" }));
     expect(onDecision).toHaveBeenCalledWith(
@@ -72,16 +113,16 @@ describe("HITLPanel outcomes", () => {
   });
 });
 
-describe("EventLogPanel (Radix Tabs & Dialog) & KeyRotationPanel", () => {
+describe("EventLogPanel (Radix Tabs & Dialog)", () => {
   it("updates on new events, switches to Replay tab, and opens/closes Radix Dialog payload", async () => {
     const sampleEvents = [
       {
         event_id: "evt_1",
         seq: 1,
-        event_type: "key_rotation",
+        event_type: "message_handoff",
         agent: "planner",
-        message: "Key ****1001 rate-limited; rotating",
-        data: { masked_id: "****1001", backoff_s: 8 },
+        message: "planner -> researcher: plan_proposed",
+        data: { from_agent: "planner", to_agent: "researcher" },
         timestamp: "2026-12-21T02:30:00Z",
       },
     ];
@@ -89,46 +130,20 @@ describe("EventLogPanel (Radix Tabs & Dialog) & KeyRotationPanel", () => {
     expect(screen.getByText(/Trace stream is standing by/i)).toBeInTheDocument();
 
     rerender(<EventLogPanel events={sampleEvents} />);
-    const rowBtn = screen.getByText(/Key \*\*\*\*1001 rate-limited/i).closest("button");
+    const rowBtn = screen.getByText(/planner -> researcher/i).closest("button");
     await userEvent.click(rowBtn);
     expect(screen.getByRole("dialog")).toBeInTheDocument();
-    expect(screen.getByText(/"backoff_s": 8/)).toBeInTheDocument();
+    expect(screen.getByText(/"to_agent": "researcher"/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /Close/i }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("tab", { name: /Replay/i }));
     expect(screen.getByLabelText("Replay transcript")).toBeInTheDocument();
   });
-
-  it("renders masked keys and usage counters", () => {
-    render(
-      <KeyRotationPanel
-        snapshot={{
-          model: "gemini-3.5-flash-lite",
-          limits_per_key: { rpm: 15 },
-          cache: { hits: 2, misses: 3 },
-          usage: { total_calls: 5, total_tokens: 900 },
-          keys: [
-            {
-              slot: 1,
-              masked_id: "****1001",
-              status: "cooling_down",
-              total_calls: 2,
-              total_rotations: 1,
-              cooldown_remaining_s: 8,
-            },
-          ],
-        }}
-      />
-    );
-    expect(screen.getByText(/Cooling Down/i)).toBeInTheDocument();
-    expect(screen.getByText("****1001", { exact: false })).toBeInTheDocument();
-    expect(screen.getByText("2/5")).toBeInTheDocument();
-  });
 });
 
 describe("Design-system & accessibility guardrails", () => {
-  it("enforces light-theme tokens, focus-visible, svh units, slashed zeros, and no unstyled ReactFlow theme import", () => {
+  it("enforces light-theme tokens, focus-visible, svh units, slashed zeros, and no default ReactFlow theme", () => {
     const css = fs.readFileSync(path.resolve(__dirname, "./tokens.css"), "utf-8");
     const graphSrc = fs.readFileSync(path.resolve(__dirname, "./components/AgentGraph.jsx"), "utf-8");
     expect(css).toContain(":focus-visible");
