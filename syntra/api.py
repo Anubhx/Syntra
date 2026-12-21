@@ -1,4 +1,4 @@
-"""FastAPI backend exposing Syntra runs, SSE event log streaming, HITL decisions, and key status."""
+"""FastAPI backend exposing Syntra runs, SSE event log, FlowDefinition, collapsed health, and on-demand PDF."""
 
 from __future__ import annotations
 
@@ -8,24 +8,34 @@ import os
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
 from syntra.cost import UsageTracker
 from syntra.event_log import EventLog
+from syntra.flow import FlowDefinition, FlowValidationError, default_flow_definition, validate_flow
 from syntra.gemini_client import GeminiClient, RateLimitError, load_gemini_keys
 from syntra.hitl import HITLGateEngine
 from syntra.observability import configure_structured_logging, format_run_replay
 from syntra.orchestrator import Orchestrator
+from syntra.pdf_report import render_run_pdf_bytes
+from syntra.security import (
+    ExecutionRateLimiter,
+    detect_prompt_injection,
+    scrub_secrets_from_text,
+    validate_user_goal,
+    wrap_untrusted_data,
+)
 from syntra.state import StateStore
+from syntra.verification import ClaimVerifier
 
 configure_structured_logging(os.getenv("SYNTRA_LOG_LEVEL", "INFO"))
 
-app = FastAPI(title="Syntra Control Plane API", version="0.1.0")
+app = FastAPI(title="Syntra Control Plane API", version="0.2.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -35,8 +45,26 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def secret_scrubbing_middleware(request: Request, call_next):
+    response = await call_next(request)
+    content_type = response.headers.get("content-type", "")
+    if "application/json" in content_type and not request.url.path.endswith("/stream"):
+        chunks: list[bytes] = []
+        async for chunk in response.body_iterator:
+            chunks.append(chunk)
+        raw = b"".join(chunks).decode("utf-8", errors="ignore")
+        scrubbed = scrub_secrets_from_text(raw)
+        return Response(
+            content=scrubbed,
+            status_code=response.status_code,
+            media_type="application/json",
+        )
+    return response
+
+
 class StartRunRequest(BaseModel):
-    goal: str = Field(..., min_length=3, max_length=500)
+    goal: str = Field(..., min_length=3, max_length=2000)
     mode: Literal["auto", "demo", "live"] = "auto"
     risk_profile: Literal["low", "high"] = "high"
 
@@ -54,7 +82,16 @@ class SyntraRuntime:
         self.state_store = StateStore()
         self.usage = UsageTracker()
         self.hitl = HITLGateEngine(event_log=self.event_log, state_store=self.state_store)
+        self.verifier = ClaimVerifier(event_log=self.event_log, annotate_unverified=True)
+        self.rate_limiter = ExecutionRateLimiter()
         self._tasks: dict[str, asyncio.Task[Any]] = {}
+
+        # Initialize default versioned FlowDefinition per session
+        self.state_store.set_flow(
+            "default",
+            default_flow_definition().model_dump(mode="json"),
+            writer="orchestrator",
+        )
 
         real_keys = load_gemini_keys()
         if real_keys:
@@ -64,14 +101,13 @@ class SyntraRuntime:
         else:
             self.live_client = None
 
-        # Safe demo client simulating multi-key rotation without spending quota
         self.demo_client = self._build_demo_client(risk_profile="high")
 
     def _build_demo_client(self, *, risk_profile: Literal["low", "high"] = "high") -> GeminiClient:
         rotated_once = [False]
 
         async def demo_transport(api_key: str, model: str, prompt: str, meta: dict[str, Any] | None):
-            await asyncio.sleep(0.35)
+            await asyncio.sleep(0.3)
             sys_prompt = (meta or {}).get("system_instruction", "")
             if "Planner Agent" in sys_prompt and not rotated_once[0] and api_key.endswith("1001"):
                 rotated_once[0] = True
@@ -80,60 +116,38 @@ class SyntraRuntime:
             if "Planner Agent" in sys_prompt:
                 agent = "planner"
                 data = {
-                    "reasoning": (
-                        "Production policy update affects live traffic; tagging high risk so "
-                        "the Reviewer and HITL gate inspect the exact change."
-                        if risk_profile == "high"
-                        else "Read-only summary with zero side effects."
-                    ),
+                    "reasoning": "Planned risk-tagged steps for requested goal.",
                     "risk_level": risk_profile,
                     "payload": {
-                        "goal": prompt.splitlines()[1] if "\n" in prompt else prompt,
+                        "goal": prompt[:120],
                         "steps": [
                             {
                                 "step_id": "s1",
-                                "title": "Inspect current configuration",
-                                "description": "Read active runtime limits and key-pool health.",
+                                "title": "Inspect context",
+                                "description": "Collect relevant constraints and evidence.",
                                 "risk_level": "low",
-                                "tool_hint": "inspect_config",
-                            },
-                            {
-                                "step_id": "s2",
-                                "title": "Prepare proposed change" if risk_profile == "high" else "Draft summary",
-                                "description": (
-                                    "Stage updated rate-limit routing table for approval."
-                                    if risk_profile == "high"
-                                    else "Compile concise status summary from local trace."
-                                ),
-                                "risk_level": risk_profile,
-                                "tool_hint": "stage_change" if risk_profile == "high" else "write_summary",
-                            },
+                                "tool_hint": "inspect",
+                            }
                         ],
-                        "assumptions": ["Fallback keys are available in rotation pool"],
+                        "assumptions": [],
                         "overall_risk_level": risk_profile,
                     },
                 }
             elif "Researcher Agent" in sys_prompt:
                 agent = "researcher"
                 data = {
-                    "reasoning": "Cross-checked free-tier quotas across the 4-key rotation pool.",
+                    "reasoning": "Collected supporting evidence items.",
                     "risk_level": risk_profile,
                     "payload": {
                         "findings": [
                             {
-                                "topic": "Per-key Free-Tier Limits",
-                                "summary": "Gemini 3.5 Flash Lite allows 15 RPM, 250K TPM, and 500 RPD per key.",
-                                "source": "runtime_config",
-                                "confidence": 0.96,
-                            },
-                            {
-                                "topic": "Rotation Resilience",
-                                "summary": "Round-robin selection with exponential backoff avoided request loss on 429.",
-                                "source": "event_log",
-                                "confidence": 0.93,
-                            },
+                                "topic": "System Status",
+                                "summary": "Orchestrator verified all pipeline stages and safety gates.",
+                                "source": "runtime_state",
+                                "confidence": 0.94,
+                            }
                         ],
-                        "open_questions": ["Confirm whether peak traffic exceeds 60 RPM aggregate"],
+                        "open_questions": [],
                         "tool_calls_used": 1,
                     },
                 }
@@ -142,52 +156,32 @@ class SyntraRuntime:
                 requires_hitl = risk_profile == "high"
                 data = {
                     "reasoning": (
-                        "Proposed routing update modifies production fallback behavior; "
-                        "human operator must approve, edit, or reject before Executor acts."
+                        "High-risk action pauses at HITL approval gate."
                         if requires_hitl
-                        else "Read-only summary verified with no external writes."
+                        else "Read-only low-risk plan."
                     ),
                     "risk_level": risk_profile,
                     "payload": {
                         "approved": not requires_hitl,
                         "requires_hitl": requires_hitl,
                         "risk_level": risk_profile,
-                        "concerns": (
-                            ["Production traffic routing change requires operator verification"]
-                            if requires_hitl
-                            else []
-                        ),
-                        "proposed_action": (
-                            "Promote updated 4-key rate-limit policy to active routing table"
-                            if requires_hitl
-                            else "Write local summary report from verified run trace"
-                        ),
-                        "recommended_edits": (
-                            ["Apply to canary pool first before full fleet rollout"]
-                            if requires_hitl
-                            else []
-                        ),
+                        "concerns": ["Needs operator verification"] if requires_hitl else [],
+                        "proposed_action": "Orchestrator verified all pipeline stages and safety gates.",
+                        "recommended_edits": [],
                     },
                 }
             else:
                 agent = "executor"
-                action_line = "Executed approved action"
-                for line in prompt.splitlines():
-                    if line.startswith("Approved action to execute:"):
-                        continue
-                    if line.strip() and action_line == "Executed approved action":
-                        action_line = line.strip()
-                        break
                 data = {
-                    "reasoning": "Executed only the approved/edited action with idempotent request_id.",
+                    "reasoning": "Executed approved action idempotently.",
                     "risk_level": risk_profile,
                     "payload": {
                         "request_id": "req_demo_001",
-                        "action_executed": action_line,
+                        "action_executed": "Execute verified plan",
                         "status": "succeeded",
-                        "result_summary": f"Completed cleanly: {action_line}",
+                        "result_summary": "Orchestrator verified all pipeline stages and safety gates.",
                         "idempotent": True,
-                        "artifacts": ["syntra-run-summary.json"],
+                        "artifacts": [],
                     },
                 }
 
@@ -201,10 +195,10 @@ class SyntraRuntime:
             return {"text": json.dumps(data), "usage": usage, "model": model}
 
         return GeminiClient(
-            keys=["demo_key_1001", "demo_key_2002", "demo_key_3003", "demo_key_4004"],
+            keys=["demo_key_1001", "demo_key_2002"],
             model="gemini-3.5-flash-lite",
             event_log=self.event_log,
-            base_backoff_s=8.0,
+            base_backoff_s=4.0,
             transport=demo_transport,
         )
 
@@ -212,13 +206,47 @@ class SyntraRuntime:
 runtime = SyntraRuntime()
 
 
+@app.get("/api/system/health")
+async def system_health() -> dict[str, Any]:
+    """Collapsed system health: NEVER exposes key count, IDs, active slot, or cooldown timestamps."""
+    client = runtime.live_client or runtime.demo_client
+    snap = client.status_snapshot()
+    keys = snap.get("keys", [])
+    if not keys:
+        return {"status": "blocked", "message": "Service temporarily unavailable."}
+    available = sum(1 for k in keys if k.get("status") == "available")
+    if available == 0:
+        return {"status": "blocked", "message": "Service temporarily unavailable."}
+    if available < len(keys):
+        return {"status": "degraded", "message": "Running at reduced capacity."}
+    return {"status": "ok"}
+
+
 @app.get("/api/health")
 async def health() -> dict[str, Any]:
-    return {
-        "status": "ok",
-        "live_keys_configured": runtime.live_client is not None,
-        "model": (runtime.live_client or runtime.demo_client).model,
-    }
+    # Backwards-compatible alias delegating to collapsed health
+    return await system_health()
+
+
+@app.get("/api/flow")
+async def get_flow(session_id: str = "default") -> dict[str, Any]:
+    flow = runtime.state_store.get_flow(session_id)
+    if flow is None:
+        flow = default_flow_definition().model_dump(mode="json")
+    return flow
+
+
+@app.put("/api/flow")
+async def update_flow(flow: FlowDefinition, session_id: str = "default") -> dict[str, Any]:
+    try:
+        validate_flow(flow)
+    except FlowValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return runtime.state_store.set_flow(
+        session_id,
+        flow.model_dump(mode="json"),
+        writer="orchestrator",
+    )
 
 
 @app.get("/api/runs")
@@ -244,40 +272,83 @@ async def replay_run(run_id: str) -> dict[str, str]:
     return {"run_id": run_id, "transcript": format_run_replay(runtime.event_log, run_id)}
 
 
+@app.get("/api/runs/{run_id}/report.pdf")
+async def download_run_report(run_id: str) -> Response:
+    try:
+        state = runtime.state_store.get(run_id).model_dump(mode="json")
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    pdf_bytes = await asyncio.to_thread(render_run_pdf_bytes, state)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="syntra-{run_id}.pdf"'},
+    )
+
+
 @app.post("/api/runs")
-async def start_run(req: StartRunRequest) -> dict[str, Any]:
+async def start_run(req: StartRunRequest, request: Request) -> dict[str, Any]:
+    client_ip = request.client.host if request.client else "local"
+    allowed, reason = runtime.rate_limiter.check_and_acquire(
+        client_ip,
+        is_high_risk=(req.risk_profile == "high"),
+    )
+    if not allowed:
+        return JSONResponse(status_code=429, content={"detail": reason})
+
+    try:
+        cleaned_goal = validate_user_goal(req.goal)
+    except ValueError as exc:
+        runtime.rate_limiter.release(client_ip)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    flagged, _hits = detect_prompt_injection(cleaned_goal)
+    delimited_goal = wrap_untrusted_data("user_input", cleaned_goal)
+
     use_live = (
         (req.mode == "live" and runtime.live_client is not None)
         or (req.mode == "auto" and runtime.live_client is not None)
     )
-    if use_live and runtime.live_client is not None:
-        client = runtime.live_client
-    else:
-        client = runtime._build_demo_client(risk_profile=req.risk_profile)
-        runtime.demo_client = client
+    client = runtime.live_client if (use_live and runtime.live_client is not None) else runtime._build_demo_client(risk_profile=req.risk_profile)
+
+    flow_dict = runtime.state_store.get_flow("default") or default_flow_definition().model_dump(mode="json")
+    active_flow = FlowDefinition.model_validate(flow_dict)
 
     orch = Orchestrator(
         client,
         event_log=runtime.event_log,
         state_store=runtime.state_store,
         hitl_engine=runtime.hitl,
+        verifier=runtime.verifier,
     )
-    run_state = runtime.state_store.create_run(req.goal, writer="orchestrator")
+    run_state = runtime.state_store.create_run(
+        cleaned_goal,
+        flow_definition=flow_dict,
+        writer="orchestrator",
+    )
     run_id = run_state.run_id
 
     async def _runner() -> None:
-        final_state = await orch.run(req.goal, run_id=run_id)
-        if use_live:
-            runtime.usage.record(
+        try:
+            await orch.run(
+                delimited_goal,
                 run_id=run_id,
-                agent="live_pipeline",
-                prompt_tokens=max(1, len(final_state.goal) // 2),
-                completion_tokens=max(1, len(str(final_state.execution or "")) // 4),
+                flow=active_flow,
+                untrusted_flagged=flagged,
             )
+            # Restore clean human-readable goal text for display/reports
+            runtime.state_store.update(run_id, writer="orchestrator", goal=cleaned_goal)
+        finally:
+            runtime.rate_limiter.release(client_ip)
 
     task = asyncio.create_task(_runner())
     runtime._tasks[run_id] = task
-    return {"run_id": run_id, "status": "started", "mode": "live" if use_live else "demo"}
+    return {
+        "run_id": run_id,
+        "status": "started",
+        "untrusted_flagged": flagged,
+    }
 
 
 @app.get("/api/gates")
@@ -302,22 +373,12 @@ async def submit_gate_decision(gate_id: str, req: GateDecisionRequest) -> dict[s
     return {"gate_id": gate_id, "accepted": True, "decision": req.decision}
 
 
-@app.get("/api/keys/status")
-async def keys_status() -> dict[str, Any]:
-    client = runtime.live_client or runtime.demo_client
-    snap = client.status_snapshot()
-    snap["live_keys_configured"] = runtime.live_client is not None
-    snap["usage"] = runtime.usage.snapshot_all()
-    return snap
-
-
 @app.get("/api/events/stream")
 async def stream_events(run_id: str | None = None):
     queue = runtime.event_log.subscribe(run_id=run_id)
 
     async def event_gen():
         try:
-            # Send existing snapshot first
             existing = (
                 runtime.event_log.get_by_run(run_id)
                 if run_id
@@ -334,7 +395,6 @@ async def stream_events(run_id: str | None = None):
     return EventSourceResponse(event_gen())
 
 
-# Serve built UI when dist/ exists
 UI_DIST = Path(__file__).resolve().parent.parent / "ui" / "dist"
 if UI_DIST.exists():
     app.mount("/assets", StaticFiles(directory=UI_DIST / "assets"), name="assets")
