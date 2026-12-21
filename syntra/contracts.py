@@ -42,6 +42,9 @@ class PlanStep(BaseModel):
     tool_hint: str | None = None
 
 
+DeliverableType = Literal["list", "summary", "yes_no", "comparison"]
+
+
 class PlanProposedPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -49,6 +52,8 @@ class PlanProposedPayload(BaseModel):
     steps: list[PlanStep] = Field(..., min_length=1)
     assumptions: list[str] = Field(default_factory=list)
     overall_risk_level: RiskLevel
+    deliverable_type: DeliverableType = "summary"
+    required_item_fields: list[str] = Field(default_factory=list)
 
 
 class ResearchFinding(BaseModel):
@@ -113,6 +118,29 @@ class ExecutionCompletedPayload(BaseModel):
     result_summary: str = Field(..., min_length=1)
     idempotent: bool = True
     artifacts: list[str] = Field(default_factory=list)
+    items: list[dict[str, Any]] = Field(default_factory=list)
+    grounded: bool = True
+
+
+def validate_deliverable_shape(plan_payload: dict[str, Any], exec_payload: dict[str, Any]) -> None:
+    """Hard-boundary check: reject Executor output that fails Planner's declared deliverable shape."""
+    dtype = plan_payload.get("deliverable_type", "summary")
+    required_fields = plan_payload.get("required_item_fields") or []
+    if dtype == "list":
+        items = exec_payload.get("items") or []
+        if not isinstance(items, list) or len(items) == 0:
+            raise ValueError(
+                "Deliverable shape mismatch: deliverable_type='list' requires non-empty items."
+            )
+        for idx, item in enumerate(items):
+            if not isinstance(item, dict):
+                raise ValueError(f"Deliverable list item #{idx} must be an object.")
+            for field in required_fields:
+                val = item.get(field)
+                if val is None or not str(val).strip():
+                    raise ValueError(
+                        f"Deliverable list item #{idx} is missing required field '{field}'."
+                    )
 
 
 class DegradedFallbackPayload(BaseModel):

@@ -23,7 +23,9 @@ TOKENS_PATH = REPO_ROOT / "ui" / "src" / "tokens.css"
 SECRET_PATTERNS = [
     re.compile(r"AIza[0-9A-Za-z\-_]{20,}"),
     re.compile(r"sk-[0-9A-Za-z]{20,}"),
+    re.compile(r"tvly-[0-9A-Za-z\-_]{12,}"),
     re.compile(r"GEMINI_KEY_\d+\s*=\s*\S+"),
+    re.compile(r"TAVILY_API_KEY\s*=\s*\S+"),
     re.compile(r"\*\*\*\*[A-Za-z0-9]{4}"),
 ]
 
@@ -127,8 +129,24 @@ def build_results_report_html(run_state: dict[str, Any]) -> str:
         or "No summary was produced for this request."
     )
 
+    items_html = ""
+    exec_items = execution.get("items") or []
+    if exec_items:
+        item_rows = []
+        for item in exec_items:
+            if not isinstance(item, dict):
+                continue
+            title = _plain_text(item.get("company_name") or item.get("title") or item.get("name") or "Listing")
+            link = item.get("apply_link") or item.get("url") or ""
+            notes = _plain_text(item.get("notes") or item.get("summary") or "")
+            link_part = f' — <a href="{_esc(link)}">{_esc(link)}</a>' if link else ""
+            notes_part = f" · {notes}" if notes else ""
+            item_rows.append(f"<li><strong>{title}</strong>{link_part}{notes_part}</li>")
+        if item_rows:
+            items_html = f"<ul>{''.join(item_rows)}</ul>"
+
     finding_items = ""
-    if findings:
+    if not items_html and findings:
         rows = "".join(
             f"<li><strong>{_plain_text(f.get('topic', 'Item'))}:</strong> {_plain_text(f.get('summary', ''))}</li>"
             for f in findings
@@ -198,6 +216,7 @@ def build_results_report_html(run_state: dict[str, Any]) -> str:
     <main>
       <h1>{question}</h1>
       <p>{answer_text}</p>
+      {items_html}
       {finding_items}
       <hr />
       <div class="meta-block">

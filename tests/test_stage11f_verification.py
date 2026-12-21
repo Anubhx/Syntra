@@ -1,4 +1,4 @@
-"""Tests for Stage 11f: cross-agent claim verification, annotation/removal, and confidence math."""
+"""Tests for Stage 11f / 13d: cross-agent claim verification strictly against raw evidence."""
 
 from __future__ import annotations
 
@@ -9,19 +9,19 @@ from syntra.verification import ClaimVerifier
 def test_verified_and_flagged_claims_annotation_and_confidence_math():
     log = EventLog()
     verifier = ClaimVerifier(event_log=log, annotate_unverified=True, min_overlap=0.3)
-    findings = [
+    raw_evidence = [
         {
-            "topic": "Karavalli Restaurant",
-            "summary": "Located at Residency Road offering coastal South Indian fine dining.",
-            "source": "culinary_db",
-            "confidence": 0.95,
+            "title": "Karavalli Restaurant",
+            "url": "https://example.com/karavalli",
+            "snippet": "Located at Residency Road offering coastal South Indian fine dining.",
+            "source": "tavily",
         }
     ]
     draft = (
         "Karavalli Restaurant is located at Residency Road offering South Indian fine dining. "
         "Mars colony opened an underwater bistro in 2099."
     )
-    res = verifier.verify(run_id="r_ver", draft_text=draft, findings=findings)
+    res = verifier.verify(run_id="r_ver", draft_text=draft, raw_evidence=raw_evidence)
     assert res["total_claims"] == 2
     assert res["verified_claims"] == 1
     assert res["flagged_claims"] == 1
@@ -32,19 +32,19 @@ def test_verified_and_flagged_claims_annotation_and_confidence_math():
 
 def test_removal_mode_drops_unverified_claims():
     verifier = ClaimVerifier(annotate_unverified=False, min_overlap=0.3)
-    findings = [
+    raw_evidence = [
         {
-            "topic": "Free tier limits",
-            "summary": "Each Gemini key permits 15 requests per minute.",
-            "source": "config",
-            "confidence": 0.99,
+            "title": "Free tier limits",
+            "url": "https://ai.google.dev/pricing",
+            "snippet": "Each Gemini key permits 15 requests per minute.",
+            "source": "gemini_grounding",
         }
     ]
     draft = (
         "Each Gemini key permits 15 requests per minute. "
         "Purple unicorns power the quantum router."
     )
-    res = verifier.verify(run_id="r_rm", draft_text=draft, findings=findings)
+    res = verifier.verify(run_id="r_rm", draft_text=draft, raw_evidence=raw_evidence)
     assert res["verified_claims"] == 1
     assert res["flagged_claims"] == 1
     assert "Purple unicorns" not in res["final_text"]

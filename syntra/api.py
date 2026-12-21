@@ -23,6 +23,7 @@ from syntra.hitl import HITLGateEngine
 from syntra.observability import configure_structured_logging, format_run_replay
 from syntra.orchestrator import Orchestrator
 from syntra.pdf_report import render_run_pdf_bytes
+from syntra.search_tool import SearchTool
 from syntra.security import (
     ExecutionRateLimiter,
     detect_prompt_injection,
@@ -85,6 +86,7 @@ class SyntraRuntime:
         self.usage = UsageTracker()
         self.hitl = HITLGateEngine(event_log=self.event_log, state_store=self.state_store)
         self.verifier = ClaimVerifier(event_log=self.event_log, annotate_unverified=True)
+        self.search_tool = SearchTool(event_log=self.event_log)
         self.rate_limiter = ExecutionRateLimiter()
         self._tasks: dict[str, asyncio.Task[Any]] = {}
 
@@ -327,6 +329,7 @@ async def start_run(req: StartRunRequest, request: Request) -> dict[str, Any]:
         state_store=runtime.state_store,
         hitl_engine=runtime.hitl,
         verifier=runtime.verifier,
+        search_tool=runtime.search_tool,
     )
     run_state = runtime.state_store.create_run(
         cleaned_goal,

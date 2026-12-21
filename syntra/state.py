@@ -34,6 +34,8 @@ class RunState(BaseModel):
     flow_definition: dict[str, Any] | None = None
     plan: dict[str, Any] | None = None
     research: dict[str, Any] | None = None
+    raw_evidence: list[dict[str, Any]] = Field(default_factory=list)
+    grounded: bool = True
     review: dict[str, Any] | None = None
     verification: dict[str, Any] | None = None
     execution: dict[str, Any] | None = None

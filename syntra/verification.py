@@ -1,4 +1,4 @@
-"""Cross-agent factual claim verification and confidence scoring (Stage 11f)."""
+"""Cross-agent factual claim verification strictly against RAW search evidence (Stage 13d)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,8 @@ from syntra.event_log import EventLog
 STOPWORDS = {
     "the", "and", "for", "with", "from", "that", "this", "are", "was", "were",
     "have", "has", "had", "into", "about", "their", "your", "will", "been",
-    "also", "more", "than", "over", "very", "such", "some", "most", "into",
+    "also", "more", "than", "over", "very", "such", "some", "most", "offers",
+    "located", "road", "company", "listing", "link",
 }
 
 
@@ -26,14 +27,18 @@ def split_claims(text: str) -> list[str]:
 
 
 class ClaimVerifier:
-    """Verifies draft claims against Researcher evidence set and logs every verdict."""
+    """Verifies draft claims strictly against RAW SearchResult evidence records.
+
+    Never compares a claim against the Researcher's own paraphrase/summary (prevents
+    circular/vacuous self-verification).
+    """
 
     def __init__(
         self,
         *,
         event_log: EventLog | None = None,
         annotate_unverified: bool = True,
-        min_overlap: float = 0.25,
+        min_overlap: float = 0.3,
     ) -> None:
         self.event_log = event_log
         self.annotate_unverified = annotate_unverified
@@ -44,8 +49,10 @@ class ClaimVerifier:
         *,
         run_id: str,
         draft_text: str,
-        findings: list[dict[str, Any]],
+        raw_evidence: list[dict[str, Any]] | None = None,
+        findings: list[dict[str, Any]] | None = None,  # accepted for legacy signature; IGNORED intentionally
     ) -> dict[str, Any]:
+        del findings  # Never verify against Researcher's own summary/paraphrase
         claims = split_claims(draft_text)
         if not claims:
             return {
@@ -59,10 +66,12 @@ class ClaimVerifier:
 
         evidence_items = [
             {
-                "label": str(f.get("topic") or f.get("source") or "finding"),
-                "tokens": _tokens(f"{f.get('topic', '')} {f.get('summary', '')}"),
+                "label": str(r.get("title") or r.get("url") or "raw_source"),
+                "url": str(r.get("url") or ""),
+                "source": str(r.get("source") or "unknown"),
+                "tokens": _tokens(f"{r.get('title', '')} {r.get('snippet', '')} {r.get('url', '')}"),
             }
-            for f in findings
+            for r in (raw_evidence or [])
         ]
 
         checks: list[dict[str, Any]] = []
@@ -72,7 +81,7 @@ class ClaimVerifier:
 
         for claim in claims:
             c_tokens = _tokens(claim)
-            best_label = None
+            best_item = None
             best_score = 0.0
             for item in evidence_items:
                 if not c_tokens or not item["tokens"]:
@@ -80,9 +89,9 @@ class ClaimVerifier:
                 overlap = len(c_tokens & item["tokens"]) / len(c_tokens)
                 if overlap > best_score:
                     best_score = overlap
-                    best_label = item["label"]
+                    best_item = item
 
-            is_verified = best_score >= self.min_overlap and best_label is not None
+            is_verified = best_score >= self.min_overlap and best_item is not None
             verdict = "verified" if is_verified else "unverified"
             if is_verified:
                 verified_count += 1
@@ -95,7 +104,9 @@ class ClaimVerifier:
             entry = {
                 "claim": claim,
                 "verdict": verdict,
-                "evidence": best_label if is_verified else None,
+                "evidence": best_item["label"] if (is_verified and best_item) else None,
+                "evidence_url": best_item["url"] if (is_verified and best_item) else None,
+                "evidence_source": best_item["source"] if (is_verified and best_item) else None,
                 "overlap": round(best_score, 3),
             }
             checks.append(entry)

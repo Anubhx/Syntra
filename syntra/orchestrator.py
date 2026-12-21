@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from syntra.agents import ExecutorAgent, PlannerAgent, ResearcherAgent, ReviewerAgent
-from syntra.contracts import AgentMessage, GateDecisionPayload, new_id
+from syntra.contracts import AgentMessage, GateDecisionPayload, new_id, validate_deliverable_shape
 from syntra.event_log import EventLog
 from syntra.flow import (
     FlowDefinition,
@@ -31,6 +31,7 @@ class Orchestrator:
         hitl_engine: Any | None = None,
         budgets: RunBudgets | None = None,
         verifier: Any | None = None,
+        search_tool: Any | None = None,
     ) -> None:
         self.client = client
         self.event_log = event_log or client.event_log or EventLog()
@@ -39,6 +40,7 @@ class Orchestrator:
         self.hitl_engine = hitl_engine
         self.budgets = budgets or RunBudgets()
         self.verifier = verifier
+        self.search_tool = search_tool
 
         self.planner = PlannerAgent(client, event_log=self.event_log)
         self.researcher = ResearcherAgent(client, event_log=self.event_log)
@@ -142,6 +144,8 @@ class Orchestrator:
 
         plan_payload: dict[str, Any] = {"goal": goal, "steps": [], "assumptions": [], "overall_risk_level": "low"}
         research_payload: dict[str, Any] = {"findings": [], "open_questions": [], "tool_calls_used": 0}
+        raw_evidence: list[dict[str, Any]] = []
+        is_grounded = True
         last_msg_id: str | None = None
         action_to_execute = goal
         final_risk = "low"
@@ -184,12 +188,27 @@ class Orchestrator:
 
                 elif node.agent_type == "researcher":
                     tool_count = guard.consume_tool_call("researcher")
+                    if self.search_tool is not None:
+                        search_resp = await self.search_tool.search(goal, run_id=rid)
+                        raw_evidence = [r.model_dump() for r in search_resp.results]
+                        is_grounded = search_resp.grounded
+                        self.state_store.update(
+                            rid,
+                            writer="orchestrator",
+                            raw_evidence=raw_evidence,
+                            grounded=is_grounded,
+                        )
                     self.event_log.append(
                         run_id=rid,
                         event_type="tool_call",
                         agent="researcher",
                         message="Researcher gathered context findings",
-                        data={"tool_call_number": tool_count, "node_id": node_id},
+                        data={
+                            "tool_call_number": tool_count,
+                            "node_id": node_id,
+                            "raw_evidence_count": len(raw_evidence),
+                            "grounded": is_grounded,
+                        },
                     )
                     effective_goal = f"{goal}{feedback_block}"
                     msg = await self.researcher.run(
@@ -246,7 +265,7 @@ class Orchestrator:
                         verification_summary = self.verifier.verify(
                             run_id=rid,
                             draft_text=action_to_execute,
-                            findings=research_payload.get("findings", []),
+                            raw_evidence=raw_evidence,
                         )
                         self.state_store.update(
                             rid,
@@ -268,11 +287,38 @@ class Orchestrator:
                     last_msg_id = msg.id
                     latest_msg_by_node[node_id] = msg.id
                     exec_payload = dict(msg.payload)
+
+                    # Hard-boundary deliverable-shape validation (Stage 13c)
+                    try:
+                        validate_deliverable_shape(plan_payload, exec_payload)
+                    except ValueError as val_exc:
+                        honest_msg = "Couldn't find specific company listings matching this request."
+                        self.event_log.append(
+                            run_id=rid,
+                            event_type="deliverable_validation_failed",
+                            agent="executor",
+                            message=str(val_exc),
+                            data={"reason": str(val_exc), "deliverable_type": plan_payload.get("deliverable_type")},
+                        )
+                        exec_payload["status"] = "failed"
+                        exec_payload["grounded"] = False
+                        exec_payload["result_summary"] = honest_msg
+                        self.state_store.update(
+                            rid,
+                            writer="orchestrator",
+                            execution=exec_payload,
+                            grounded=False,
+                            status="degraded",
+                            active_agent=None,
+                            stop_reason=honest_msg,
+                        )
+                        return self.state_store.get(rid)
+
                     if self.verifier is not None and verification_summary is not None:
                         exec_check = self.verifier.verify(
                             run_id=rid,
                             draft_text=exec_payload.get("result_summary", ""),
-                            findings=research_payload.get("findings", []),
+                            raw_evidence=raw_evidence,
                         )
                         exec_payload["result_summary"] = exec_check["final_text"]
                         self.state_store.update(rid, writer="orchestrator", verification=exec_check)

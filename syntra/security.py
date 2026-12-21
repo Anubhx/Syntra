@@ -19,7 +19,9 @@ INJECTION_PATTERNS = [
 SECRET_REDACTION_PATTERNS = [
     re.compile(r"AIza[0-9A-Za-z\-_]{20,}"),
     re.compile(r"sk-[0-9A-Za-z]{20,}"),
+    re.compile(r"tvly-[0-9A-Za-z\-_]{12,}"),
     re.compile(r"GEMINI_KEY_\d+\s*=\s*\S+"),
+    re.compile(r"TAVILY_API_KEY\s*=\s*\S+"),
     re.compile(r"\*\*\*\*[A-Za-z0-9]{4}"),
 ]
 
