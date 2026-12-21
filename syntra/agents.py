@@ -183,12 +183,20 @@ class ResearcherAgent(SyntraAgent):
         run_id: str,
         goal: str,
         plan_payload: dict[str, Any],
+        raw_evidence: list[dict[str, Any]] | None = None,
         parent_id: str | None = None,
     ) -> AgentMessage:
+        evidence_block = (
+            f"\n\nREAL raw search results (ground your findings and URLs strictly in these — do NOT invent URLs):\n"
+            f"{json.dumps(raw_evidence, indent=2)}\n"
+            if raw_evidence
+            else "\n\nNo external search results were returned.\n"
+        )
         prompt = (
             f"User goal:\n{goal}\n\n"
-            f"Proposed plan:\n{json.dumps(plan_payload, indent=2)}\n\n"
-            "Return factual findings, confidence scores, and open questions as JSON."
+            f"Proposed plan:\n{json.dumps(plan_payload, indent=2)}"
+            f"{evidence_block}\n"
+            "Return factual findings, confidence scores, source URLs, and open questions as JSON."
         )
         return await self.invoke_contract(
             run_id=run_id,
@@ -241,9 +249,25 @@ class ExecutorAgent(SyntraAgent):
         approved_action: str,
         risk_level: RiskLevel,
         research_payload: dict[str, Any] | None = None,
+        raw_evidence: list[dict[str, Any]] | None = None,
+        plan_payload: dict[str, Any] | None = None,
         parent_id: str | None = None,
     ) -> AgentMessage:
         request_id = self.build_request_id(run_id, approved_action)
+        dtype = (plan_payload or {}).get("deliverable_type", "summary")
+        req_fields = (plan_payload or {}).get("required_item_fields") or []
+        schema_hint = ""
+        if dtype == "list":
+            schema_hint = (
+                f"\n\nDELIVERABLE REQUIREMENT: deliverable_type='list'. "
+                f"Populate payload.items as a JSON array where EVERY object includes non-empty fields: {req_fields}. "
+                "Copy exact real URLs from raw search results below; never invent placeholder URLs."
+            )
+        evidence_block = (
+            f"\n\nRaw search evidence (use exact titles and URLs):\n{json.dumps(raw_evidence, indent=2)}\n"
+            if raw_evidence
+            else ""
+        )
         context_block = (
             f"\n\nVerified Researcher findings to base your output on (do NOT invent different items):\n"
             f"{json.dumps(research_payload, indent=2)}\n"
@@ -254,8 +278,10 @@ class ExecutorAgent(SyntraAgent):
             f"Approved action to execute:\n{approved_action}\n\n"
             f"Risk level: {risk_level}\n"
             f"Deterministic idempotent request_id: {request_id}"
+            f"{schema_hint}"
+            f"{evidence_block}"
             f"{context_block}\n\n"
-            "Return ExecutionCompletedPayload JSON grounded strictly in the findings above."
+            "Return ExecutionCompletedPayload JSON grounded strictly in the real evidence above."
         )
         return await self.invoke_contract(
             run_id=run_id,

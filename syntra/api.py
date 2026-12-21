@@ -23,7 +23,7 @@ from syntra.hitl import HITLGateEngine
 from syntra.observability import configure_structured_logging, format_run_replay
 from syntra.orchestrator import Orchestrator
 from syntra.pdf_report import render_run_pdf_bytes
-from syntra.search_tool import SearchTool
+from syntra.search_tool import SearchTool, load_tavily_key
 from syntra.security import (
     ExecutionRateLimiter,
     detect_prompt_injection,
@@ -88,6 +88,14 @@ class SyntraRuntime:
         self.verifier = ClaimVerifier(event_log=self.event_log, annotate_unverified=True)
         self.search_tool = SearchTool(event_log=self.event_log)
         self.rate_limiter = ExecutionRateLimiter()
+        self.tavily_configured = bool(load_tavily_key())
+        self.event_log.append(
+            run_id="system_startup",
+            event_type="state_transition",
+            agent="orchestrator",
+            message=f"Startup config: tavily_configured={self.tavily_configured}",
+            data={"tavily_configured": self.tavily_configured},
+        )
         self._tasks: dict[str, asyncio.Task[Any]] = {}
 
         # Initialize default versioned FlowDefinition per session

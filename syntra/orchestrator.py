@@ -215,6 +215,7 @@ class Orchestrator:
                         run_id=rid,
                         goal=effective_goal,
                         plan_payload=plan_payload,
+                        raw_evidence=raw_evidence,
                         parent_id=last_msg_id,
                     )
                     self._record_handoff(rid, msg)
@@ -279,6 +280,8 @@ class Orchestrator:
                         approved_action=f"{action_to_execute}{feedback_block}",
                         risk_level=final_risk,
                         research_payload=research_payload,
+                        raw_evidence=raw_evidence,
+                        plan_payload=plan_payload,
                         parent_id=last_msg_id,
                     )
                     self._record_handoff(rid, msg)
