@@ -240,14 +240,22 @@ class ExecutorAgent(SyntraAgent):
         run_id: str,
         approved_action: str,
         risk_level: RiskLevel,
+        research_payload: dict[str, Any] | None = None,
         parent_id: str | None = None,
     ) -> AgentMessage:
         request_id = self.build_request_id(run_id, approved_action)
+        context_block = (
+            f"\n\nVerified Researcher findings to base your output on (do NOT invent different items):\n"
+            f"{json.dumps(research_payload, indent=2)}\n"
+            if research_payload
+            else ""
+        )
         prompt = (
             f"Approved action to execute:\n{approved_action}\n\n"
             f"Risk level: {risk_level}\n"
-            f"Deterministic idempotent request_id: {request_id}\n\n"
-            "Return ExecutionCompletedPayload JSON."
+            f"Deterministic idempotent request_id: {request_id}"
+            f"{context_block}\n\n"
+            "Return ExecutionCompletedPayload JSON grounded strictly in the findings above."
         )
         return await self.invoke_contract(
             run_id=run_id,

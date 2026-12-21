@@ -210,6 +210,7 @@ class Orchestrator:
                 run_id=rid,
                 approved_action=action_to_execute,
                 risk_level=final_risk,
+                research_payload=research_msg.payload,
                 parent_id=gate_parent_id,
             )
             self._record_handoff(rid, exec_msg)
