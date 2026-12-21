@@ -11,6 +11,8 @@ docs/
 STATUS.md
 reference/
 skills/
+.agents/
+skills-lock.json
 
 # Python
 .venv/

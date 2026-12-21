@@ -1,6 +1,13 @@
-import React, { useEffect, useRef } from "react";
+import React, { useMemo } from "react";
 import { motion } from "framer-motion";
-import gsap from "gsap";
+import ReactFlow, {
+  Background,
+  Controls,
+  Handle,
+  MarkerType,
+  Position,
+} from "reactflow";
+import "reactflow/dist/base.css";
 import { SolarIcon, StatusBadge } from "./Icons.jsx";
 
 const AGENTS = [
@@ -9,78 +16,113 @@ const AGENTS = [
     name: "Planner",
     role: "Splits goal into risk-tagged steps",
     icon: "routing-2-bold-duotone",
+    position: { x: 0, y: 24 },
   },
   {
     id: "researcher",
     name: "Researcher",
     role: "Collects constraints and facts",
     icon: "magnifer-bold-duotone",
+    position: { x: 264, y: 24 },
   },
   {
     id: "reviewer",
     name: "Reviewer",
     role: "Scores risk and triggers HITL",
     icon: "shield-check-bold-duotone",
+    position: { x: 528, y: 24 },
   },
   {
     id: "executor",
     name: "Executor",
     role: "Runs approved idempotent action",
     icon: "play-circle-bold-duotone",
+    position: { x: 792, y: 24 },
   },
 ];
 
-const STAGE_PROGRESS = {
-  planner: 0,
-  researcher: 33,
-  reviewer: 66,
-  executor: 100,
-};
-
-function prefersReducedMotion() {
-  if (typeof window === "undefined" || !window.matchMedia) return false;
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+function SyntraAgentNode({ data }) {
+  const { name, role, icon, isActive, isDone, nodeBadge } = data;
+  return (
+    <article
+      className={`agent-node rf-agent-node${isActive ? " is-active" : ""}${isDone && !isActive ? " is-done" : ""}`}
+      aria-current={isActive ? "step" : undefined}
+    >
+      <Handle type="target" position={Position.Left} className="rf-handle" />
+      <div className="agent-node-head">
+        <div className="agent-icon-box">
+          <SolarIcon name={icon} size={20} />
+        </div>
+        <StatusBadge variant={nodeBadge.variant} label={nodeBadge.label} />
+      </div>
+      <div>
+        <h3 className="agent-name">{name}</h3>
+        <p className="agent-role">{role}</p>
+      </div>
+      <Handle type="source" position={Position.Right} className="rf-handle" />
+    </article>
+  );
 }
 
+const NODE_TYPES = { syntraAgent: SyntraAgentNode };
+
 export function AgentGraph({ activeAgent, runStatus }) {
-  const packetRef = useRef(null);
-  const trackRef = useRef(null);
-  const prevAgentRef = useRef(null);
-
   const activeIdx = activeAgent ? AGENTS.findIndex((a) => a.id === activeAgent) : -1;
-  const railPercent =
-    runStatus === "completed"
-      ? 100
-      : activeIdx >= 0
-      ? STAGE_PROGRESS[activeAgent] ?? 0
-      : 0;
 
-  useEffect(() => {
-    const packet = packetRef.current;
-    const track = trackRef.current;
-    if (!packet || !track || prefersReducedMotion()) return;
+  const nodes = useMemo(
+    () =>
+      AGENTS.map((agent, idx) => {
+        const isActive = activeAgent === agent.id;
+        const isDone =
+          runStatus === "completed" || (activeIdx >= 0 && idx < activeIdx);
+        const nodeBadge = isActive
+          ? runStatus === "awaiting_hitl"
+            ? { variant: "warn", label: "Waiting" }
+            : { variant: "running", label: "Running" }
+          : isDone
+          ? { variant: "ok", label: "Done" }
+          : { variant: "ok", label: "Ready" };
 
-    if (!activeAgent || runStatus === "idle") {
-      gsap.to(packet, { opacity: 0, duration: 0.2, ease: "power2.out" });
-      prevAgentRef.current = null;
-      return;
-    }
+        return {
+          id: agent.id,
+          type: "syntraAgent",
+          position: agent.position,
+          draggable: false,
+          selectable: false,
+          data: { ...agent, isActive, isDone, nodeBadge },
+        };
+      }),
+    [activeAgent, activeIdx, runStatus]
+  );
 
-    const railWidth = Math.max(0, track.clientWidth - 12);
-    const targetPct = (STAGE_PROGRESS[activeAgent] ?? 0) / 100;
-    const targetX = railWidth * targetPct;
+  const edges = useMemo(
+    () =>
+      AGENTS.slice(0, -1).map((agent, idx) => {
+        const next = AGENTS[idx + 1];
+        const traversed = runStatus === "completed" || (activeIdx >= 0 && idx < activeIdx);
+        const inFlight = activeIdx === idx + 1 && runStatus === "running";
+        const color = traversed || inFlight ? "var(--accent)" : "var(--border-strong)";
 
-    if (prevAgentRef.current === null) {
-      gsap.set(packet, { x: 0, opacity: 1 });
-    }
-    gsap.to(packet, {
-      x: targetX,
-      opacity: 1,
-      duration: 0.45,
-      ease: "power3.out",
-    });
-    prevAgentRef.current = activeAgent;
-  }, [activeAgent, runStatus]);
+        return {
+          id: `${agent.id}-${next.id}`,
+          source: agent.id,
+          target: next.id,
+          type: "smoothstep",
+          animated: inFlight || (runStatus === "running" && idx === 0 && activeIdx === 0),
+          markerEnd: {
+            type: MarkerType.ArrowClosed,
+            color,
+            width: 16,
+            height: 16,
+          },
+          style: {
+            stroke: color,
+            strokeWidth: traversed || inFlight ? 2.2 : 1.5,
+          },
+        };
+      }),
+    [activeIdx, runStatus]
+  );
 
   const statusMeta =
     runStatus === "awaiting_hitl"
@@ -108,65 +150,29 @@ export function AgentGraph({ activeAgent, runStatus }) {
           </div>
           <div>
             <h2 id="agent-graph-title">Agent Graph</h2>
-            <span className="card-sub">Orchestrator-routed typed contract pipeline</span>
+            <span className="card-sub">ReactFlow pipeline · pan/zoom enabled</span>
           </div>
         </div>
         <StatusBadge variant={statusMeta.variant} label={statusMeta.label} />
       </div>
 
       <div className="pipeline-stage">
-        <div className="pipeline-progress-bar" ref={trackRef} aria-hidden="true">
-          <div className="pipeline-rail">
-            <div className="pipeline-rail-fill" style={{ width: `${railPercent}%` }} />
-          </div>
-          <div className="pipeline-packet" ref={packetRef} />
-        </div>
-
-        <div className="pipeline-track" role="list" aria-label="Syntra agents">
-
-          {AGENTS.map((agent, idx) => {
-            const isActive = activeAgent === agent.id;
-            const isDone =
-              runStatus === "completed" || (activeIdx >= 0 && idx < activeIdx);
-
-            const nodeBadge = isActive
-              ? runStatus === "awaiting_hitl"
-                ? { variant: "warn", label: "Waiting" }
-                : { variant: "running", label: "Running" }
-              : isDone
-              ? { variant: "ok", label: "Done" }
-              : { variant: "ok", label: "Ready" };
-
-            return (
-              <motion.article
-                key={agent.id}
-                role="listitem"
-                className={`agent-node${isActive ? " is-active" : ""}${isDone && !isActive ? " is-done" : ""}`}
-                aria-current={isActive ? "step" : undefined}
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1], delay: 0.08 + idx * 0.04 }}
-              >
-                <div className="agent-node-head">
-                  <div className="agent-icon-box">
-                    <SolarIcon name={agent.icon} size={20} />
-                  </div>
-                  <StatusBadge variant={nodeBadge.variant} label={nodeBadge.label} />
-                </div>
-
-                <div>
-                  <h3 className="agent-name">{agent.name}</h3>
-                  <p className="agent-role">{agent.role}</p>
-                </div>
-
-                {idx < AGENTS.length - 1 && (
-                  <span className="agent-connector-arrow" aria-hidden="true">
-                    <SolarIcon name="alt-arrow-right-linear" size={18} />
-                  </span>
-                )}
-              </motion.article>
-            );
-          })}
+        <div className="rf-canvas" role="region" aria-label="Interactive agent pipeline graph">
+          <ReactFlow
+            nodes={nodes}
+            edges={edges}
+            nodeTypes={NODE_TYPES}
+            fitView
+            fitViewOptions={{ padding: 0.14 }}
+            minZoom={0.45}
+            maxZoom={1.75}
+            panOnDrag
+            zoomOnScroll
+            proOptions={{ hideAttribution: true }}
+          >
+            <Background color="var(--border-default)" gap={20} size={1} />
+            <Controls showInteractive={false} className="rf-controls" />
+          </ReactFlow>
         </div>
 
         <div className="pipeline-summary" aria-label="Pipeline contract summary">

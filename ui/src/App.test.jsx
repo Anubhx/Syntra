@@ -4,6 +4,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import fs from "node:fs";
 import path from "node:path";
+import { AgentGraph } from "./components/AgentGraph.jsx";
 import { HITLPanel } from "./components/HITLPanel.jsx";
 import { EventLogPanel } from "./components/EventLogPanel.jsx";
 import { KeyRotationPanel } from "./components/KeyRotationPanel.jsx";
@@ -17,6 +18,18 @@ const SAMPLE_GATE = {
   reasoning: "Modifies production fallback behavior.",
   budget_state: { steps_used: 3, max_steps: 12 },
 };
+
+describe("AgentGraph (ReactFlow)", () => {
+  it("renders all four custom agent nodes inside ReactFlow", () => {
+    const { container } = render(<AgentGraph activeAgent="reviewer" runStatus="awaiting_hitl" />);
+    expect(container.querySelector(".react-flow")).toBeInTheDocument();
+    expect(screen.getByText("Planner")).toBeInTheDocument();
+    expect(screen.getByText("Researcher")).toBeInTheDocument();
+    expect(screen.getByText("Reviewer")).toBeInTheDocument();
+    expect(screen.getByText("Executor")).toBeInTheDocument();
+    expect(screen.getByText("Paused at HITL")).toBeInTheDocument();
+  });
+});
 
 describe("HITLPanel outcomes", () => {
   it("submits approve decision with gate_id", async () => {
@@ -59,26 +72,32 @@ describe("HITLPanel outcomes", () => {
   });
 });
 
-describe("EventLogPanel & KeyRotationPanel", () => {
-  it("updates when new events arrive", () => {
+describe("EventLogPanel (Radix Tabs & Dialog) & KeyRotationPanel", () => {
+  it("updates on new events, switches to Replay tab, and opens/closes Radix Dialog payload", async () => {
+    const sampleEvents = [
+      {
+        event_id: "evt_1",
+        seq: 1,
+        event_type: "key_rotation",
+        agent: "planner",
+        message: "Key ****1001 rate-limited; rotating",
+        data: { masked_id: "****1001", backoff_s: 8 },
+        timestamp: "2026-12-21T02:30:00Z",
+      },
+    ];
     const { rerender } = render(<EventLogPanel events={[]} />);
     expect(screen.getByText(/Trace stream is standing by/i)).toBeInTheDocument();
 
-    rerender(
-      <EventLogPanel
-        events={[
-          {
-            event_id: "evt_1",
-            seq: 1,
-            event_type: "key_rotation",
-            agent: "planner",
-            message: "Key ****1001 rate-limited; rotating",
-            timestamp: "2026-12-21T02:30:00Z",
-          },
-        ]}
-      />
-    );
-    expect(screen.getByText(/Key \*\*\*\*1001 rate-limited/i)).toBeInTheDocument();
+    rerender(<EventLogPanel events={sampleEvents} />);
+    const rowBtn = screen.getByText(/Key \*\*\*\*1001 rate-limited/i).closest("button");
+    await userEvent.click(rowBtn);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByText(/"backoff_s": 8/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Close/i }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("tab", { name: /Replay/i }));
+    expect(screen.getByLabelText("Replay transcript")).toBeInTheDocument();
   });
 
   it("renders masked keys and usage counters", () => {
@@ -109,8 +128,9 @@ describe("EventLogPanel & KeyRotationPanel", () => {
 });
 
 describe("Design-system & accessibility guardrails", () => {
-  it("enforces light-theme tokens, focus-visible, svh units, slashed zeros, and no horizontal scroll", () => {
+  it("enforces light-theme tokens, focus-visible, svh units, slashed zeros, and no unstyled ReactFlow theme import", () => {
     const css = fs.readFileSync(path.resolve(__dirname, "./tokens.css"), "utf-8");
+    const graphSrc = fs.readFileSync(path.resolve(__dirname, "./components/AgentGraph.jsx"), "utf-8");
     expect(css).toContain(":focus-visible");
     expect(css).toContain("100svh");
     expect(css).toContain("slashed-zero");
@@ -118,5 +138,7 @@ describe("Design-system & accessibility guardrails", () => {
     expect(css).toContain("white-space: nowrap");
     expect(css).toContain("#F5F4F0");
     expect(css).not.toMatch(/outline:\s*none/i);
+    expect(graphSrc).toContain("reactflow/dist/base.css");
+    expect(graphSrc).not.toContain("reactflow/dist/style.css");
   });
 });

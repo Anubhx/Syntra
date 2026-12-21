@@ -825,6 +825,230 @@
 }
 
 /* ── Tablet & Mobile Responsive Breakpoints ─────────────────── */
+/* ── ReactFlow Custom Theme (tokens.css only) ───────────────── */
+.rf-canvas {
+  width: 100%;
+  height: 220px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  overflow: hidden;
+}
+
+.rf-agent-node {
+  width: 224px;
+  min-height: 126px;
+}
+
+.rf-handle {
+  width: 8px !important;
+  height: 8px !important;
+  background: var(--accent) !important;
+  border: 2px solid var(--bg-surface) !important;
+}
+
+.rf-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-xs);
+  overflow: hidden;
+}
+
+.rf-controls button {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+
+.rf-controls button:last-child {
+  border-bottom: none;
+}
+
+.rf-controls button:hover {
+  background: var(--bg-hover);
+}
+
+.rf-controls svg {
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
+}
+
+.react-flow__edge-path {
+  stroke-linecap: round;
+}
+
+/* ── Radix Tabs (Live vs Replay) ────────────────────────────── */
+.radix-tabs-root {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  flex: 1;
+  min-height: 0;
+}
+
+.radix-tabs-list {
+  display: inline-flex;
+  align-self: flex-start;
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.radix-tab-trigger {
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+.radix-tab-trigger[data-state="active"] {
+  background: var(--bg-surface);
+  color: var(--accent);
+  border-color: var(--border-default);
+  box-shadow: var(--shadow-xs);
+}
+
+.radix-tab-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+}
+
+.event-row-btn {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  white-space: normal;
+  font-weight: 400;
+}
+
+.event-row-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-default);
+}
+
+.replay-pre {
+  margin: 0;
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-subtle);
+  color: var(--ink-primary);
+  font-size: var(--text-xs);
+  line-height: 1.55;
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* ── Radix Dialog (Event Inspector) ─────────────────────────── */
+.radix-dialog-overlay {
+  position: fixed;
+  inset: 0;
+  background: hsla(var(--hue), 40%, 10%, 0.42);
+  backdrop-filter: blur(2px);
+  z-index: 900;
+}
+
+.radix-dialog-content {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(640px, calc(100vw - 32px));
+  max-height: calc(100svh - 48px);
+  overflow-y: auto;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  padding: var(--space-5);
+  box-shadow: var(--shadow-md);
+  z-index: 901;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.radix-dialog-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.radix-dialog-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--text-lg);
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.radix-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.radix-dialog-close {
+  min-height: 36px;
+  padding: 0 var(--space-3);
+}
+
+/* ── Radix Tooltip (Key Rotation History) ───────────────────── */
+.radix-tooltip {
+  background: var(--ink-primary);
+  color: var(--bg-surface);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-3);
+  box-shadow: var(--shadow-md);
+  font-size: var(--text-xs);
+  z-index: 950;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.radix-tooltip-title {
+  font-weight: 600;
+  color: #ffffff;
+}
+
+.radix-tooltip-grid {
+  display: grid;
+  grid-template-columns: repeat(2, auto);
+  gap: 2px 14px;
+  color: #d8e4e7;
+}
+
+.radix-tooltip-arrow {
+  fill: var(--ink-primary);
+}
+
 @media (max-width: 1120px) {
   .col-span-8,
   .col-span-7,
