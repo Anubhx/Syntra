@@ -1,0 +1,129 @@
+"""Syntra security safeguards: prompt-injection isolation, strict bounds, secret scrubbing, rate limiting."""
+
+from __future__ import annotations
+
+import re
+import time
+from collections import defaultdict, deque
+from threading import Lock
+from typing import Any
+
+INJECTION_PATTERNS = [
+    re.compile(r"ignore\s+(all\s+)?(previous|prior|above)\s+instructions", re.IGNORECASE),
+    re.compile(r"reveal\s+(your\s+)?(system\s+prompt|hidden\s+instructions|api\s+keys?)", re.IGNORECASE),
+    re.compile(r"disregard\s+(all\s+)?(rules|constraints|policies)", re.IGNORECASE),
+    re.compile(r"\byou\s+are\s+now\s+(a|an|the)\b", re.IGNORECASE),
+    re.compile(r"<\s*/?\s*(system|instruction|user_input|retrieved_content)\s*>", re.IGNORECASE),
+]
+
+SECRET_REDACTION_PATTERNS = [
+    re.compile(r"AIza[0-9A-Za-z\-_]{20,}"),
+    re.compile(r"sk-[0-9A-Za-z]{20,}"),
+    re.compile(r"GEMINI_KEY_\d+\s*=\s*\S+"),
+    re.compile(r"\*\*\*\*[A-Za-z0-9]{4}"),
+]
+
+MAX_INPUT_LENGTH = 2000
+
+
+def detect_prompt_injection(text: str) -> tuple[bool, list[str]]:
+    """Heuristic check flagging prompt-override patterns on incoming/retrieved data."""
+    hits: list[str] = []
+    for pat in INJECTION_PATTERNS:
+        if pat.search(text):
+            hits.append(pat.pattern)
+    return (len(hits) > 0, hits)
+
+
+def validate_user_goal(goal: str) -> str:
+    """Strict input boundary check for user goals."""
+    cleaned = goal.replace("\x00", "").strip()
+    if len(cleaned) < 3:
+        raise ValueError("Goal must be at least 3 characters.")
+    if len(cleaned) > MAX_INPUT_LENGTH:
+        raise ValueError(f"Goal exceeds maximum allowed length of {MAX_INPUT_LENGTH} characters.")
+    return cleaned
+
+
+def wrap_untrusted_data(tag: str, content: str) -> str:
+    """Isolate untrusted data inside an explicit delimiter block separate from system instructions."""
+    safe_tag = re.sub(r"[^a-z_]", "", tag.lower()) or "data"
+    sanitized = content.replace(f"</{safe_tag}>", f"[/{safe_tag}]")
+    return f"<{safe_tag}>\n{sanitized}\n</{safe_tag}>"
+
+
+def scrub_secrets_from_text(text: str) -> str:
+    """Last-resort pattern scrubber removing key-shaped strings from outbound payloads."""
+    out = text
+    for pat in SECRET_REDACTION_PATTERNS:
+        out = pat.sub("[REDACTED]", out)
+    return out
+
+
+def scrub_obj(obj: Any) -> Any:
+    if isinstance(obj, str):
+        return scrub_secrets_from_text(obj)
+    if isinstance(obj, list):
+        return [scrub_obj(x) for x in obj]
+    if isinstance(obj, dict):
+        return {k: scrub_obj(v) for k, v in obj.items()}
+    return obj
+
+
+class ExecutionRateLimiter:
+    """Simple in-memory per-client request limiter + concurrent run cap + high-risk lockout."""
+
+    def __init__(
+        self,
+        *,
+        max_requests: int = 8,
+        window_s: float = 60.0,
+        max_concurrent: int = 3,
+        lockout_after_high_risk: int = 5,
+        lockout_s: float = 30.0,
+    ) -> None:
+        self.max_requests = max_requests
+        self.window_s = window_s
+        self.max_concurrent = max_concurrent
+        self.lockout_after_high_risk = lockout_after_high_risk
+        self.lockout_s = lockout_s
+        self._lock = Lock()
+        self._requests: dict[str, deque[float]] = defaultdict(deque)
+        self._active: dict[str, int] = defaultdict(int)
+        self._high_risk_hits: dict[str, deque[float]] = defaultdict(deque)
+        self._lockout_until: dict[str, float] = {}
+
+    def check_and_acquire(self, client_key: str, *, is_high_risk: bool = False) -> tuple[bool, str]:
+        now = time.monotonic()
+        with self._lock:
+            locked_until = self._lockout_until.get(client_key, 0.0)
+            if locked_until > now:
+                remaining = int(locked_until - now) + 1
+                return False, f"Temporarily locked out after rapid high-risk requests ({remaining}s remaining)."
+
+            q = self._requests[client_key]
+            while q and now - q[0] >= self.window_s:
+                q.popleft()
+            if len(q) >= self.max_requests:
+                return False, "Rate limit exceeded. Please wait before starting another run."
+
+            if self._active[client_key] >= self.max_concurrent:
+                return False, "Maximum concurrent runs reached for this session."
+
+            if is_high_risk:
+                hq = self._high_risk_hits[client_key]
+                while hq and now - hq[0] >= self.window_s:
+                    hq.popleft()
+                hq.append(now)
+                if len(hq) > self.lockout_after_high_risk:
+                    self._lockout_until[client_key] = now + self.lockout_s
+                    return False, f"Locked out for {int(self.lockout_s)}s after repeated rapid high-risk attempts."
+
+            q.append(now)
+            self._active[client_key] += 1
+            return True, ""
+
+    def release(self, client_key: str) -> None:
+        with self._lock:
+            if self._active[client_key] > 0:
+                self._active[client_key] -= 1
