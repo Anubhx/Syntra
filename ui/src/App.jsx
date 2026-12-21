@@ -135,7 +135,11 @@ export default function App() {
   const verification = latestRun?.verification || null;
   const pdfUrl =
     latestRun && latestRun.status === "completed"
-      ? `/api/runs/${latestRun.run_id}/report.pdf`
+      ? `/api/runs/${latestRun.run_id}/report.pdf?type=results`
+      : null;
+  const technicalPdfUrl =
+    latestRun && latestRun.status === "completed"
+      ? `/api/runs/${latestRun.run_id}/report.pdf?type=technical`
       : null;
 
   return (
@@ -237,9 +241,9 @@ export default function App() {
                       label={latestRun.status}
                     />
                     {pdfUrl && (
-                      <a href={pdfUrl} className="btn" download>
+                      <a href={pdfUrl} className="btn btn-primary" download>
                         <SolarIcon name="download-minimalistic-linear" size={16} />
-                        <span>Download PDF</span>
+                        <span>Download Report</span>
                       </a>
                     )}
                   </div>
@@ -316,6 +320,13 @@ export default function App() {
                   >
                     <AgentGraph activeAgent={activeAgent} runStatus={runStatus} />
                     <EventLogPanel events={events} />
+                    {technicalPdfUrl && (
+                      <div className="col-span-12" style={{ display: "flex", justifyContent: "flex-end" }}>
+                        <a href={technicalPdfUrl} className="card-sub" style={{ color: "var(--accent)", textDecoration: "underline" }} download>
+                          Download technical trace (PDF)
+                        </a>
+                      </div>
+                    )}
                   </motion.div>
                 )}
               </AnimatePresence>

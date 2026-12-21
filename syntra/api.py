@@ -273,17 +273,21 @@ async def replay_run(run_id: str) -> dict[str, str]:
 
 
 @app.get("/api/runs/{run_id}/report.pdf")
-async def download_run_report(run_id: str) -> Response:
+async def download_run_report(
+    run_id: str,
+    type: Literal["results", "technical"] = "results",
+) -> Response:
     try:
         state = runtime.state_store.get(run_id).model_dump(mode="json")
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    pdf_bytes = await asyncio.to_thread(render_run_pdf_bytes, state)
+    pdf_bytes = await asyncio.to_thread(render_run_pdf_bytes, state, report_type=type)
+    suffix = "technical-trace" if type == "technical" else "results"
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="syntra-{run_id}.pdf"'},
+        headers={"Content-Disposition": f'attachment; filename="syntra-{run_id}-{suffix}.pdf"'},
     )
 
 

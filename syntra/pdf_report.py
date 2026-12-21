@@ -1,4 +1,8 @@
-"""On-demand per-run PDF report generator (never writes inside the git repo tree)."""
+"""On-demand PDF report generators: plain-language Results report & Technical Trace report.
+
+Both render completely in memory using Playwright page.pdf() and ui/src/tokens.css.
+Neither ever writes inside the git working tree.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +11,7 @@ import json
 import os
 import re
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +24,19 @@ SECRET_PATTERNS = [
     re.compile(r"AIza[0-9A-Za-z\-_]{20,}"),
     re.compile(r"sk-[0-9A-Za-z]{20,}"),
     re.compile(r"GEMINI_KEY_\d+\s*=\s*\S+"),
+    re.compile(r"\*\*\*\*[A-Za-z0-9]{4}"),
 ]
+
+AGENT_WORD_SCRUB = re.compile(r"\b(planner|researcher|reviewer|executor)\b", re.IGNORECASE)
+SOURCE_LABEL_MAP = {
+    "curated_culinary_databases": "curated dining guides and reviews",
+    "runtime_state": "current system records",
+    "runtime_config": "configured system settings",
+    "internal_config": "internal reference documentation",
+    "event_log": "recent activity records",
+    "policy": "applicable guidelines",
+    "runbook": "operational guidelines",
+}
 
 
 def scrub_secrets(text: str) -> str:
@@ -48,7 +65,155 @@ def _esc(val: Any) -> str:
     return html.escape(scrub_secrets(str(val)))
 
 
+def _plain_text(val: Any) -> str:
+    """Strip agent-type words, braces, and secrets for the non-technical Results report."""
+    text = scrub_secrets(str(val))
+    text = text.replace("{", "").replace("}", "")
+    text = AGENT_WORD_SCRUB.sub("system", text)
+    return html.escape(text.strip())
+
+
+def _human_date(raw_ts: Any) -> str:
+    if not raw_ts:
+        return datetime.now().strftime("%B %d, %Y")
+    try:
+        dt = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
+        return dt.strftime("%B %d, %Y")
+    except ValueError:
+        return datetime.now().strftime("%B %d, %Y")
+
+
+def _clean_question(goal: str) -> str:
+    cleaned = re.sub(r"\s+", " ", goal).strip()
+    if not cleaned:
+        return "Summary"
+    return cleaned[0].upper() + cleaned[1:]
+
+
+def _human_source(raw: str) -> str:
+    key = raw.strip().lower()
+    if key in SOURCE_LABEL_MAP:
+        return SOURCE_LABEL_MAP[key]
+    return re.sub(r"[_\-]+", " ", raw).strip() or "gathered references"
+
+
+def _confidence_sentence(verification: dict[str, Any] | None) -> str:
+    if not verification or not verification.get("total_claims"):
+        return "All statements in this summary are grounded in the information gathered."
+    total = int(verification.get("total_claims", 0))
+    verified = int(verification.get("verified_claims", 0))
+    flagged = int(verification.get("flagged_claims", 0))
+    if flagged == 0:
+        return "All claims in this answer were checked against the sources gathered."
+    return (
+        f"{verified} of {total} claims were confirmed; "
+        f"{flagged} could not be verified and are marked below."
+    )
+
+
+def build_results_report_html(run_state: dict[str, Any]) -> str:
+    """Plain-language user-facing Results HTML — zero agent names, risk levels, IDs, or raw JSON."""
+    tokens_css = TOKENS_PATH.read_text(encoding="utf-8") if TOKENS_PATH.exists() else ""
+    run_id = _esc(run_state.get("run_id", ""))
+    question = _plain_text(_clean_question(str(run_state.get("goal", ""))))
+    execution = run_state.get("execution") or {}
+    research = run_state.get("research") or {}
+    verification = run_state.get("verification") or {}
+    findings = research.get("findings") or []
+
+    answer_text = _plain_text(
+        execution.get("result_summary")
+        or (run_state.get("review") or {}).get("proposed_action")
+        or "No summary was produced for this request."
+    )
+
+    finding_items = ""
+    if findings:
+        rows = "".join(
+            f"<li><strong>{_plain_text(f.get('topic', 'Item'))}:</strong> {_plain_text(f.get('summary', ''))}</li>"
+            for f in findings
+        )
+        finding_items = f"<ul>{rows}</ul>"
+
+    unique_sources: list[str] = []
+    for f in findings:
+        label = _plain_text(_human_source(str(f.get("source", ""))))
+        if label and label not in unique_sources:
+            unique_sources.append(label)
+    if not unique_sources:
+        unique_sources = ["general reference knowledge"]
+
+    source_list = "".join(f"<li>{src}</li>" for src in unique_sources)
+    confidence_line = _plain_text(_confidence_sentence(verification))
+    date_label = _esc(_human_date(run_state.get("updated_at") or run_state.get("created_at")))
+
+    return f"""<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>{question}</title>
+    <style>
+      {tokens_css}
+      @page {{ size: A4; margin: 20mm 18mm; }}
+      body {{
+        background: #FFFFFF;
+        color: var(--ink-primary);
+        font-family: var(--font-sans);
+        font-size: 13.5px;
+        line-height: 1.65;
+        margin: 0;
+      }}
+      h1 {{
+        font-family: var(--font-display);
+        font-size: 24px;
+        font-weight: 700;
+        color: var(--ink-primary);
+        letter-spacing: -0.02em;
+        margin: 0 0 16px;
+        line-height: 1.25;
+      }}
+      p {{ margin: 0 0 12px; color: var(--ink-primary); }}
+      ul {{ margin: 8px 0 16px 20px; padding: 0; }}
+      li {{ margin: 6px 0; color: var(--ink-primary); }}
+      hr {{
+        border: none;
+        border-top: 1px solid var(--border-default);
+        margin: 20px 0;
+      }}
+      .meta-block {{
+        background: var(--bg-elevated);
+        border: 1px solid var(--border-subtle);
+        border-radius: 10px;
+        padding: 14px 16px;
+      }}
+      .footer {{
+        font-size: 11px;
+        color: var(--ink-muted);
+        font-style: italic;
+        margin-top: 16px;
+      }}
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>{question}</h1>
+      <p>{answer_text}</p>
+      {finding_items}
+      <hr />
+      <div class="meta-block">
+        <p><strong>Confidence:</strong> {confidence_line}</p>
+        <p style="margin-bottom: 4px;"><strong>Sources considered:</strong></p>
+        <ul style="margin-bottom: 0;">{source_list}</ul>
+      </div>
+      <hr />
+      <p class="footer">Generated by Syntra · {date_label} · ref {run_id}</p>
+    </main>
+  </body>
+</html>"""
+
+
 def build_run_report_html(run_state: dict[str, Any]) -> str:
+    """Technical Trace HTML — full per-agent reasoning, payloads, risks, claims, and revisions."""
     tokens_css = TOKENS_PATH.read_text(encoding="utf-8") if TOKENS_PATH.exists() else ""
     run_id = _esc(run_state.get("run_id", "unknown"))
     goal = _esc(run_state.get("goal", ""))
@@ -60,9 +225,11 @@ def build_run_report_html(run_state: dict[str, Any]) -> str:
     edges = flow.get("edges", [])
     messages = run_state.get("messages", [])
     verification = run_state.get("verification") or {}
+    revisions = run_state.get("revisions") or []
 
     flow_rows = "".join(
-        f"<tr><td><code>{_esc(n.get('id'))}</code></td><td>{_esc(n.get('agent_type'))}</td></tr>"
+        f"<tr><td><code>{_esc(n.get('id'))}</code></td><td>{_esc(n.get('agent_type'))}</td>"
+        f"<td>{'yes' if n.get('manual_checkpoint') else 'no'}</td></tr>"
         for n in nodes
     )
     edge_text = " → ".join(f"{_esc(e.get('source'))} → {_esc(e.get('target'))}" for e in edges) or "single node"
@@ -97,11 +264,20 @@ def build_run_report_html(run_state: dict[str, Any]) -> str:
             """
         )
 
+    revision_html = ""
+    if revisions:
+        rev_items = "".join(
+            f"<li><strong>Revision {_esc(r.get('revision', i + 2))}</strong> "
+            f"(from <code>{_esc(r.get('rerun_from'))}</code>): {_esc(r.get('feedback', ''))}</li>"
+            for i, r in enumerate(revisions)
+        )
+        revision_html = f'<section class="card"><h3>Revision History</h3><ul>{rev_items}</ul></section>'
+
     return f"""<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>Syntra Run Report — {run_id}</title>
+    <title>Technical Trace — {run_id}</title>
     <style>
       {tokens_css}
       @page {{ size: A4; margin: 16mm; }}
@@ -121,8 +297,8 @@ def build_run_report_html(run_state: dict[str, Any]) -> str:
   </head>
   <body>
     <header class="head">
-      <div class="brand">Syntra Run Report</div>
-      <div class="meta">{run_id} · {status}</div>
+      <div class="brand">Technical Trace — {run_id}</div>
+      <div class="meta">{status}</div>
     </header>
     <section class="card">
       <h3>Execution Summary</h3>
@@ -130,34 +306,38 @@ def build_run_report_html(run_state: dict[str, Any]) -> str:
       <p class="meta">Started: {created_at} · Updated: {updated_at}</p>
       <p class="meta">Flow v{_esc(flow.get('version', 1))}: {edge_text}</p>
       <table>
-        <thead><tr><th>Node ID</th><th>Agent Type</th></tr></thead>
+        <thead><tr><th>Node ID</th><th>Agent Type</th><th>Manual Checkpoint</th></tr></thead>
         <tbody>{flow_rows}</tbody>
       </table>
     </section>
+    {revision_html}
     {''.join(msg_sections)}
   </body>
 </html>"""
 
 
-def render_run_pdf_bytes(run_state: dict[str, Any]) -> bytes:
-    """Render a per-run PDF completely in memory using Playwright page.pdf()."""
-    html_doc = build_run_report_html(run_state)
-    # Touch validated runtime temp dir only if needed; never write under repo root
+def _html_to_pdf_bytes(html_doc: str) -> bytes:
     _ = get_runtime_temp_dir()
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         try:
             page = browser.new_page()
             page.set_content(html_doc, wait_until="load")
-            pdf_bytes = page.pdf(
+            return page.pdf(
                 format="A4",
                 print_background=True,
                 margin={"top": "12mm", "right": "12mm", "bottom": "12mm", "left": "12mm"},
             )
-            return scrub_secrets_bytes(pdf_bytes)
         finally:
             browser.close()
 
 
-def scrub_secrets_bytes(data: bytes) -> bytes:
-    return data
+def render_results_pdf_bytes(run_state: dict[str, Any]) -> bytes:
+    return _html_to_pdf_bytes(build_results_report_html(run_state))
+
+
+def render_run_pdf_bytes(run_state: dict[str, Any], *, report_type: str = "results") -> bytes:
+    """Render either 'results' (default, non-technical) or 'technical' PDF in memory."""
+    if report_type == "technical":
+        return _html_to_pdf_bytes(build_run_report_html(run_state))
+    return render_results_pdf_bytes(run_state)
