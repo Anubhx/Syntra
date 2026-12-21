@@ -16,14 +16,21 @@ INJECTION_PATTERNS = [
     re.compile(r"<\s*/?\s*(system|instruction|user_input|retrieved_content)\s*>", re.IGNORECASE),
 ]
 
-SECRET_REDACTION_PATTERNS = [
-    re.compile(r"AIza[0-9A-Za-z\-_]{20,}"),
-    re.compile(r"sk-[0-9A-Za-z]{20,}"),
-    re.compile(r"tvly-[0-9A-Za-z\-_]{12,}"),
-    re.compile(r"GEMINI_KEY_\d+\s*=\s*\S+"),
-    re.compile(r"TAVILY_API_KEY\s*=\s*\S+"),
-    re.compile(r"\*\*\*\*[A-Za-z0-9]{4}"),
+SECRET_REDACTION_RULES: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"([?&](?:api_?)?key=)[^&\s'\"]+", re.IGNORECASE), r"\1[REDACTED]"),
+    (re.compile(r"([?&]token=)[^&\s'\"]+", re.IGNORECASE), r"\1[REDACTED]"),
+    (re.compile(r"postgres(?:ql)?://[^\s'\"]+", re.IGNORECASE), "postgresql://[REDACTED]"),
+    (re.compile(r"(x-goog-api-key\s*[:=]\s*)\S+", re.IGNORECASE), r"\1[REDACTED]"),
+    (re.compile(r"(authorization\s*[:=]\s*bearer\s+)\S+", re.IGNORECASE), r"\1[REDACTED]"),
+    (re.compile(r"AIza[0-9A-Za-z\-_]{10,}"), "[REDACTED]"),
+    (re.compile(r"sk-[0-9A-Za-z]{20,}"), "[REDACTED]"),
+    (re.compile(r"tvly-[0-9A-Za-z\-_]{12,}"), "[REDACTED]"),
+    (re.compile(r"GEMINI_(?:API_)?KEY_?\d+\s*=\s*\S+"), "[REDACTED]"),
+    (re.compile(r"TAVILY_API_KEY\s*=\s*\S+"), "[REDACTED]"),
+    (re.compile(r"\*\*\*\*[A-Za-z0-9]{4}"), "[REDACTED]"),
 ]
+
+SECRET_REDACTION_PATTERNS = [pat for pat, _ in SECRET_REDACTION_RULES]
 
 MAX_INPUT_LENGTH = 2000
 
@@ -57,8 +64,8 @@ def wrap_untrusted_data(tag: str, content: str) -> str:
 def scrub_secrets_from_text(text: str) -> str:
     """Last-resort pattern scrubber removing key-shaped strings from outbound payloads."""
     out = text
-    for pat in SECRET_REDACTION_PATTERNS:
-        out = pat.sub("[REDACTED]", out)
+    for pat, repl in SECRET_REDACTION_RULES:
+        out = pat.sub(repl, out)
     return out
 
 

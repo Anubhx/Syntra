@@ -5,11 +5,15 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 from threading import Lock
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from syntra.contracts import new_id, utc_now
+from syntra.security import scrub_obj, scrub_secrets_from_text
+
+if TYPE_CHECKING:
+    from syntra.db import NeonDatabase
 
 EventType = Literal[
     "run_started",
@@ -51,12 +55,13 @@ class EventEntry(BaseModel):
 
 
 class EventLog:
-    """Thread-safe append-only domain event log with per-run queries and async subscribers."""
+    """Thread-safe append-only domain event log with per-run queries, Postgres persistence, and async subscribers."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, db: "NeonDatabase | None" = None) -> None:
+        self._db = db
         self._lock = Lock()
         self._events: list[EventEntry] = []
-        self._seq_by_run: dict[str, int] = {}
+        self._seq_by_run: dict[str, int] = db.get_max_seq_by_run() if db is not None else {}
         self._subscribers: list[tuple[str | None, asyncio.Queue[EventEntry]]] = []
 
     def append(
@@ -76,11 +81,14 @@ class EventLog:
                 run_id=run_id,
                 event_type=event_type,
                 agent=agent,
-                message=message,
-                data=dict(data or {}),
+                message=scrub_secrets_from_text(message),
+                data=scrub_obj(dict(data or {})),
             )
             self._events.append(entry)
             subscribers = list(self._subscribers)
+
+        if self._db is not None:
+            self._db.insert_event(entry.model_dump(mode="json"))
 
         for target_run_id, queue in subscribers:
             if target_run_id is None or target_run_id == run_id:
@@ -96,8 +104,12 @@ class EventLog:
         *,
         event_type: EventType | None = None,
     ) -> list[EventEntry]:
-        with self._lock:
-            result = [e for e in self._events if e.run_id == run_id]
+        if self._db is not None:
+            rows = self._db.get_events_by_run(run_id)
+            result = [EventEntry.model_validate(r) for r in rows]
+        else:
+            with self._lock:
+                result = [e for e in self._events if e.run_id == run_id]
         if event_type is not None:
             result = [e for e in result if e.event_type == event_type]
         return result

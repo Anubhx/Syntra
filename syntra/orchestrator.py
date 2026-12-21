@@ -15,7 +15,7 @@ from syntra.flow import (
 )
 from syntra.gemini_client import AllKeysExhausted, GeminiClient
 from syntra.guards import BudgetExceeded, BudgetGuard, RunBudgets
-from syntra.security import wrap_untrusted_data
+from syntra.security import scrub_secrets_from_text, wrap_untrusted_data
 from syntra.state import RunState, StateStore
 
 
@@ -446,36 +446,38 @@ class Orchestrator:
                 stop_reason=exc.reason,
             )
         except AllKeysExhausted as exc:
+            safe_err = scrub_secrets_from_text(str(exc))
             self.event_log.append(
                 run_id=rid,
                 event_type="degraded_fallback",
                 agent="orchestrator",
                 message="Paused safely because all Gemini API keys are exhausted.",
-                data={"error": str(exc), "attempts": exc.attempts},
+                data={"error": safe_err, "attempts": exc.attempts},
             )
             return self.state_store.update(
                 rid,
                 writer="orchestrator",
                 status="degraded",
                 active_agent=None,
-                stop_reason=str(exc),
+                stop_reason=safe_err,
             )
         except FlowValidationError:
             raise
         except Exception as exc:
+            safe_err = scrub_secrets_from_text(str(exc))
             self.event_log.append(
                 run_id=rid,
                 event_type="run_failed",
                 agent="orchestrator",
-                message=f"Run failed: {exc}",
-                data={"error": str(exc)},
+                message=f"Run failed: {safe_err}",
+                data={"error": safe_err},
             )
             return self.state_store.update(
                 rid,
                 writer="orchestrator",
                 status="failed",
                 active_agent=None,
-                stop_reason=str(exc),
+                stop_reason=safe_err,
             )
 
     def _finish_degraded(self, run_id: str, reason: str) -> RunState:

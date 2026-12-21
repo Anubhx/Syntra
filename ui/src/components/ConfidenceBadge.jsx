@@ -24,7 +24,7 @@ export function ConfidenceBadge({ verification }) {
       <span className="badge badge-warn" data-testid="confidence-badge">
         <SolarIcon name="danger-triangle-linear" size={14} />
         <span>
-          Partially verified — {flagged_claims} {flagged_claims === 1 ? "claim" : "claims"} unconfirmed ({pct}%)
+          Partially verified: {flagged_claims} {flagged_claims === 1 ? "claim" : "claims"} unconfirmed ({pct}%)
         </span>
       </span>
     );
@@ -32,7 +32,7 @@ export function ConfidenceBadge({ verification }) {
   return (
     <span className="badge badge-high" data-testid="confidence-badge">
       <SolarIcon name="danger-triangle-linear" size={14} />
-      <span>Unverified — {flagged_claims} unconfirmed ({pct}%)</span>
+      <span>Unverified: {flagged_claims} unconfirmed ({pct}%)</span>
     </span>
   );
 }

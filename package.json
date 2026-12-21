@@ -1,0 +1,10 @@
+{
+  "scripts": {
+    "build": "npm --prefix ui run build",
+    "test": "npm --prefix ui test"
+  },
+  "dependencies": {
+    "@neon/config": "^1.18.1",
+    "@neon/env": "^2.1.30"
+  }
+}

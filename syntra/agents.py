@@ -19,6 +19,7 @@ from syntra.contracts import (
 )
 from syntra.event_log import EventLog
 from syntra.gemini_client import GeminiClient
+from syntra.security import scrub_secrets_from_text
 
 PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
 
@@ -120,7 +121,7 @@ class SyntraAgent:
                 )
                 return msg
             except (ValueError, ValidationError) as exc:
-                last_error = str(exc)
+                last_error = scrub_secrets_from_text(str(exc))
                 self._log(
                     run_id,
                     "schema_validation_failed",

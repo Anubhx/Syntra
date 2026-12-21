@@ -35,3 +35,7 @@ coverage/
 # Logs & OS
 *.log
 .DS_Store
+.neon
+
+.vercel
+.env*

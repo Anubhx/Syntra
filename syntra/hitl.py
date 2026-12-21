@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
@@ -13,6 +13,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from syntra.contracts import RiskLevel, new_id, utc_now
 from syntra.event_log import EventLog
 from syntra.state import StateStore
+
+if TYPE_CHECKING:
+    from syntra.db import NeonDatabase
 
 GateMode = Literal["auto", "gate"]
 GateDecisionType = Literal["approve", "reject", "edit", "send_back", "auto_pass"]
@@ -116,10 +119,12 @@ class HITLGateEngine:
         config_path: Path = DEFAULT_CONFIG_PATH,
         event_log: EventLog | None = None,
         state_store: StateStore | None = None,
+        db: "NeonDatabase | None" = None,
     ) -> None:
         self.config = config or GatePolicyConfig.from_yaml(config_path)
         self.event_log = event_log
         self.state_store = state_store
+        self._db = db
         self._pending: dict[str, GateContext] = {}
         self._waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
 
@@ -209,6 +214,8 @@ class HITLGateEngine:
                 f"HITL gate auto-passed ({risk_level} risk)",
                 outcome.model_dump(mode="json"),
             )
+            if self._db is not None:
+                self._db.insert_hitl_outcome(outcome.model_dump(mode="json"))
             return outcome
 
         self._pending[context.gate_id] = context
@@ -271,4 +278,6 @@ class HITLGateEngine:
             f"HITL gate decided '{decision}' by {decided_by}",
             outcome.model_dump(mode="json"),
         )
+        if self._db is not None:
+            self._db.insert_hitl_outcome(outcome.model_dump(mode="json"))
         return outcome

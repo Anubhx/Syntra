@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from syntra.event_log import EventLog
 from syntra.gemini_client import DEFAULT_MODEL, load_gemini_keys
+from syntra.security import scrub_secrets_from_text
 
 SearchSource = Literal["gemini_grounding", "tavily"]
 
@@ -64,8 +65,11 @@ async def default_gemini_grounding(query: str, *, model: str | None = None) -> l
         "contents": [{"role": "user", "parts": [{"text": query}]}],
         "tools": [{"google_search": {}}],
     }
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        resp = await client.post(url, params={"key": keys[0]}, json=body)
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.post(url, headers={"x-goog-api-key": keys[0]}, json=body)
+    except httpx.HTTPError as exc:
+        raise RuntimeError(f"Gemini grounding transport error: {scrub_secrets_from_text(str(exc))}") from None
     if resp.status_code != 200:
         raise RuntimeError(f"Gemini grounding returned HTTP {resp.status_code}")
     data = resp.json()
@@ -168,7 +172,7 @@ class SearchTool:
                 return SearchResponse(query=query, results=validated, grounded=True, source_used="gemini_grounding")
             fallback_reason = "gemini_grounding returned zero results"
         except Exception as exc:
-            fallback_reason = f"gemini_grounding error: {exc}"
+            fallback_reason = f"gemini_grounding error: {scrub_secrets_from_text(str(exc))}"
 
         # Log explicit fallback before invoking Tavily
         self._log(
@@ -207,7 +211,7 @@ class SearchTool:
                 )
             fallback_reason = f"{fallback_reason}; tavily returned zero results"
         except Exception as exc:
-            fallback_reason = f"{fallback_reason}; tavily error: {exc}"
+            fallback_reason = f"{fallback_reason}; tavily error: {scrub_secrets_from_text(str(exc))}"
 
         # 3. Last resort: honest ungrounded degradation
         self._log(

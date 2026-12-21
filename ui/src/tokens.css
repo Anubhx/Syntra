@@ -1,82 +1,82 @@
 /*
  * Syntra Light-Theme Console Design System
  *
- * Hue Family: Deep Cobalt-Teal (--hue: 192)
- * Every neutral, surface, border, and shadow is tinted subtly toward hue 192
- * over a warm off-white canvas. Semantic status colors are explicitly coded
- * (ready = green, running = accent teal, waiting/cooling = amber, high = crimson)
- * and always paired with a Solar icon + clear text label.
+ * Hue Family: Deep Teal (--hue: 175, #0f766e)
+ * Every neutral, border, ease-based radial wash, and shadow is tinted toward hue 175.
+ * Semantic status colors are always paired with icon + strong typographic wording.
  */
 
 :root {
-  --hue: 192;
+  --hue: 175;
 
-  /* ── Surface Scale ───────────────────────────────────────────── */
-  --bg-canvas: #F5F4F0;
-  --bg-surface: #FFFFFF;
-  --bg-subtle: #F0F3F3;
-  --bg-elevated: #FAFBFB;
-  --bg-hover: #EBF0F1;
+  /* ── Surface Scale (tinted to --hue: 175) ───────────────────── */
+  --bg-canvas: hsl(var(--hue), 14%, 96%);       /* #f2f6f5 */
+  --bg-canvas-legacy: #F5F4F0;
+  --bg-surface: #ffffff;
+  --bg-subtle: hsl(var(--hue), 18%, 95%);       /* #eff5f4 */
+  --bg-elevated: hsl(var(--hue), 16%, 98%);     /* #f8fbfb */
+  --bg-hover: hsl(var(--hue), 16%, 92%);        /* #e6eeed */
 
-  /* ── Border Scale (accent-tinted) ───────────────────────────── */
-  --border-subtle: hsla(var(--hue), 22%, 28%, 0.12);
-  --border-default: hsla(var(--hue), 24%, 28%, 0.20);
-  --border-strong: hsla(var(--hue), 38%, 26%, 0.34);
-  --border-accent: hsla(var(--hue), 76%, 25%, 0.65);
+  /* ── Border Scale (hue-tinted) ──────────────────────────────── */
+  --border-subtle: hsla(var(--hue), 20%, 24%, 0.11);
+  --border-default: hsla(var(--hue), 22%, 24%, 0.18);
+  --border-strong: hsla(var(--hue), 26%, 24%, 0.30);
+  --border-accent: hsla(var(--hue), 77%, 26%, 0.45);
 
-  /* ── Ink Scale (WCAG AA+ on #FFFFFF and #F5F4F0) ────────────── */
-  --ink-primary: #101A1E;
-  --ink-secondary: #3D4F56;
-  --ink-muted: #586B72;
-  --ink-on-accent: #FFFFFF;
+  /* ── Ink Scale (WCAG AA+ on #ffffff and --bg-canvas) ────────── */
+  --ink-primary: hsl(var(--hue), 16%, 10%);     /* #161d1c */
+  --ink-secondary: hsl(var(--hue), 10%, 37%);   /* #556462 */
+  --ink-muted: hsl(var(--hue), 9%, 43%);        /* #647573 */
+  --ink-on-accent: #ffffff;
 
-  /* ── Accent Scale (single hue family: Deep Cobalt-Teal) ─────── */
-  --accent: hsl(var(--hue), 76%, 25%);          /* #0F5C6E */
-  --accent-hover: hsl(var(--hue), 80%, 20%);    /* #0A4654 */
-  --accent-active: hsl(var(--hue), 82%, 16%);
-  --accent-soft: hsl(var(--hue), 44%, 93%);     /* #E5F1F4 */
-  --accent-border: hsla(var(--hue), 72%, 28%, 0.34);
+  /* ── Accent Scale (Deep Teal #0f766e) ───────────────────────── */
+  --accent: #0f766e;
+  --accent-hover: #0d625b;
+  --accent-active: #0a4e48;
+  --accent-soft: hsl(var(--hue), 42%, 93%);     /* #e4f3f1 */
+  --accent-dim: hsl(var(--hue), 28%, 48%);      /* #5b9b94 */
+  --accent-border: hsl(var(--hue), 38%, 80%);
 
-  /* ── Semantic Status Tokens ─────────────────────────────────── */
-  --status-ok-ink: #0A5F43;
-  --status-ok-bg: #E6F4EE;
-  --status-ok-border: #B3DEC9;
-  --status-ok-dot: #0E875F;
+  /* ── Semantic Status Tokens (AA >= 4.5:1 verified) ──────────── */
+  --status-ok-ink: #116932;
+  --status-ok-bg: #e7f6ec;
+  --status-ok-border: #bfe5cb;
+  --status-ok-dot: #15803d;
 
   --status-run-ink: var(--accent);
   --status-run-bg: var(--accent-soft);
   --status-run-border: var(--accent-border);
   --status-run-dot: var(--accent);
 
-  --status-warn-ink: #8A4F00;
-  --status-warn-bg: #FEF4DF;
-  --status-warn-border: #F2D08C;
-  --status-warn-dot: #C47500;
+  --status-warn-ink: #8a4d00;
+  --status-warn-bg: #fbf0df;
+  --status-warn-border: #edd1a4;
+  --status-warn-dot: #a35b00;
 
-  --status-high-ink: #961F1F;
-  --status-high-bg: #FDECEC;
-  --status-high-border: #F0B6B6;
-  --status-high-dot: #C53030;
+  --status-high-ink: #9e2019;
+  --status-high-bg: #fbe7e6;
+  --status-high-border: #efb8b4;
+  --status-high-dot: #b3261e;
 
-  /* ── Shadow Scale (accent-tinted, never neutral gray) ───────── */
-  --shadow-xs: 0 1px 2px hsla(var(--hue), 42%, 16%, 0.05);
-  --shadow-sm: 0 2px 6px -1px hsla(var(--hue), 40%, 16%, 0.06),
-               0 1px 2px -1px hsla(var(--hue), 40%, 16%, 0.04);
-  --shadow-md: 0 8px 22px -8px hsla(var(--hue), 42%, 16%, 0.11),
-               0 2px 6px -2px hsla(var(--hue), 38%, 16%, 0.06);
-  --shadow-accent: 0 10px 24px -10px hsla(var(--hue), 72%, 24%, 0.28);
+  /* ── Shadow Scale (tinted with background hue, never neutral black) */
+  --shadow-xs: 0 1px 2px hsla(var(--hue), 38%, 16%, 0.05);
+  --shadow-sm: 0 1px 3px hsla(var(--hue), 36%, 16%, 0.06),
+               0 1px 2px hsla(var(--hue), 32%, 16%, 0.03);
+  --shadow-md: 0 8px 24px -8px hsla(var(--hue), 42%, 16%, 0.11),
+               0 2px 6px -2px hsla(var(--hue), 36%, 16%, 0.05);
+  --shadow-accent: 0 6px 16px -6px hsla(var(--hue), 77%, 26%, 0.30);
 
   /* ── Typography Scale ───────────────────────────────────────── */
-  --font-display: "Switzer", "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-display: "Space Grotesk", "Switzer", "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  --text-xs: 0.75rem;    /* 12px */
-  --text-sm: 0.875rem;   /* 14px */
-  --text-base: 0.9375rem;/* 15px */
-  --text-md: 1rem;       /* 16px */
-  --text-lg: 1.125rem;   /* 18px */
-  --text-xl: 1.5rem;     /* 24px */
+  --text-xs: 0.75rem;     /* 12px */
+  --text-sm: 0.875rem;    /* 14px */
+  --text-base: 0.875rem;  /* 14px */
+  --text-md: 0.9375rem;   /* 15px */
+  --text-lg: 1rem;        /* 16px */
+  --text-xl: 1.3125rem;   /* 21px */
 
   /* ── Spacing Scale (4px base unit) ──────────────────────────── */
   --space-1: 4px;
@@ -88,15 +88,15 @@
   --space-8: 32px;
 
   /* ── Radius Scale ───────────────────────────────────────────── */
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
+  --radius-sm: 9px;
+  --radius-md: 11px;
+  --radius-lg: 14px;
   --radius-pill: 999px;
 
   /* ── Motion Tokens ──────────────────────────────────────────── */
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --duration-fast: 160ms;
-  --duration-base: 240ms;
+  --duration-base: 250ms;
 }
 
 *,
@@ -119,13 +119,17 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* Ease-based radial wash (multi-stop easing curve, never linear-gradient) */
 .app-shell {
   min-height: 100svh;
+  background-color: var(--bg-canvas);
   background-image: radial-gradient(
-    ellipse 85% 38% at 50% -12%,
-    hsla(var(--hue), 52%, 42%, 0.09) 0%,
-    hsla(var(--hue), 42%, 52%, 0.04) 38%,
-    hsla(var(--hue), 30%, 62%, 0) 100%
+    ellipse 78% 42% at 50% -8%,
+    hsla(var(--hue), 58%, 38%, 0.085) 0%,
+    hsla(var(--hue), 52%, 42%, 0.052) 28%,
+    hsla(var(--hue), 44%, 46%, 0.022) 56%,
+    hsla(var(--hue), 38%, 50%, 0.006) 80%,
+    hsla(var(--hue), 34%, 54%, 0) 100%
   );
   background-repeat: no-repeat;
 }
@@ -143,6 +147,7 @@ pre,
 time {
   font-family: var(--font-mono);
   font-variant-numeric: slashed-zero tabular-nums;
+  font-feature-settings: "zero" 1, "tnum" 1;
 }
 
 button {
@@ -154,11 +159,7 @@ button {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+  html {
+    scroll-behavior: auto;
   }
 }

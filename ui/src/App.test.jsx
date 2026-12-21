@@ -1,9 +1,37 @@
 import React from "react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import fs from "node:fs";
 import path from "node:path";
+
+const mockClerk = vi.hoisted(() => ({
+  isLoaded: true,
+  isSignedIn: true,
+  getToken: vi.fn(async () => "test_jwt_token"),
+  openSignIn: vi.fn(),
+}));
+
+vi.mock("@clerk/react", () => ({
+  ClerkProvider: ({ children }) => <>{children}</>,
+  Show: ({ when, children }) => {
+    if (when === "signed-in") return mockClerk.isSignedIn ? <>{children}</> : null;
+    if (when === "signed-out") return !mockClerk.isSignedIn ? <>{children}</> : null;
+    return null;
+  },
+  SignInButton: ({ children }) => <>{children}</>,
+  SignUpButton: ({ children }) => <>{children}</>,
+  UserButton: () => <button type="button" aria-label="User menu">Account</button>,
+  useAuth: () => ({
+    isLoaded: mockClerk.isLoaded,
+    isSignedIn: mockClerk.isSignedIn,
+    getToken: mockClerk.getToken,
+  }),
+  useClerk: () => ({
+    openSignIn: mockClerk.openSignIn,
+  }),
+}));
+
 import App from "./App.jsx";
 import { AgentGraph } from "./components/AgentGraph.jsx";
 import { ConfidenceBadge } from "./components/ConfidenceBadge.jsx";
@@ -22,6 +50,37 @@ const SAMPLE_GATE = {
 };
 
 describe("Stage 11a — Simplified Primary View", () => {
+  beforeEach(() => {
+    mockClerk.isLoaded = true;
+    mockClerk.isSignedIn = true;
+    mockClerk.getToken.mockClear();
+    mockClerk.openSignIn.mockClear();
+  });
+
+  it("blocks signed-out users from using the console and prompts Sign in to run on click", async () => {
+    mockClerk.isSignedIn = false;
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ status: "ok" }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      render(<App />);
+      expect(screen.getByRole("button", { name: "Sign in" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Run details/i })).not.toBeInTheDocument();
+
+      const input = screen.getByRole("textbox", { name: /Run goal/i });
+      await userEvent.type(input, "Check cluster status");
+      await userEvent.click(screen.getByRole("button", { name: "Run" }));
+
+      expect(screen.getByText("Sign in to run")).toBeInTheDocument();
+      expect(mockClerk.openSignIn).toHaveBeenCalledTimes(1);
+      expect(fetchMock).not.toHaveBeenCalledWith("/api/runs", expect.anything());
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("hides Agent Graph, Event Log, HITL gate, and key-rotation rows by default until Run details is opened", async () => {
     render(<App />);
     // Default collapsed view
@@ -38,6 +97,86 @@ describe("Stage 11a — Simplified Primary View", () => {
     expect(screen.getByText("Event Log")).toBeInTheDocument();
     // Key rotation internals stay hidden even when Run details is open
     expect(screen.queryByText("Gemini Key Rotation")).not.toBeInTheDocument();
+  });
+
+  it("routes typed request into #console and starts the run when clicking any hero entry trigger", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => [],
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      render(<App />);
+      const input = screen.getByRole("textbox", { name: /Run goal/i });
+      await userEvent.type(input, "Verify staging deployment");
+      await userEvent.click(screen.getByRole("button", { name: /Planner/i }));
+
+      expect(window.location.hash).toBe("#console");
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/runs",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({ goal: "Verify staging deployment", mode: "auto" }),
+        })
+      );
+      expect(screen.getByText("Agent Graph")).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("displays past executions and loads selected historical run + events on click", async () => {
+    const oldRun = {
+      run_id: "run_old_001",
+      goal: "Old archived task",
+      status: "completed",
+      active_agent: null,
+      created_at: "2026-12-21T18:00:00Z",
+      execution: { result_summary: "Historical answer from Neon." },
+      research: { findings: [] },
+    };
+    const newRun = {
+      run_id: "run_new_002",
+      goal: "Latest task",
+      status: "completed",
+      active_agent: null,
+      created_at: "2026-12-21T19:00:00Z",
+      execution: { result_summary: "Latest answer." },
+      research: { findings: [] },
+    };
+    const oldEvents = [
+      {
+        event_id: "evt_old_1",
+        seq: 1,
+        event_type: "run_completed",
+        agent: "orchestrator",
+        message: "Archived run finished",
+        data: {},
+        timestamp: "2026-12-21T18:00:05Z",
+      },
+    ];
+
+    const fetchMock = vi.fn(async (url) => {
+      if (url === "/api/system/health") return { ok: true, json: async () => ({ status: "ok" }) };
+      if (url === "/api/gates") return { ok: true, json: async () => [] };
+      if (url === "/api/runs") return { ok: true, json: async () => [oldRun, newRun] };
+      if (url === "/api/runs/run_old_001") return { ok: true, json: async () => oldRun };
+      if (url === "/api/runs/run_old_001/events") return { ok: true, json: async () => oldEvents };
+      return { ok: true, json: async () => [] };
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      render(<App />);
+      const oldBtn = await screen.findByRole("button", { name: /Old archived task/i });
+      expect(screen.getByText("Latest answer.")).toBeInTheDocument();
+
+      await userEvent.click(oldBtn);
+      expect(await screen.findByText("Historical answer from Neon.")).toBeInTheDocument();
+      expect(await screen.findByText("Archived run finished")).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("renders collapsed SystemHealthBadge cleanly for ok and degraded/blocked", () => {
@@ -64,7 +203,7 @@ describe("Stage 11a — Simplified Primary View", () => {
         verification={{ verified_claims: 2, total_claims: 3, flagged_claims: 1, confidence: 0.667 }}
       />
     );
-    expect(screen.getByText(/Partially verified — 1 claim unconfirmed/i)).toBeInTheDocument();
+    expect(screen.getByText(/Partially verified: 1 claim unconfirmed/i)).toBeInTheDocument();
   });
 });
 

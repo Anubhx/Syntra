@@ -15,8 +15,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from playwright.sync_api import sync_playwright
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOKENS_PATH = REPO_ROOT / "ui" / "src" / "tokens.css"
 
@@ -24,7 +22,7 @@ SECRET_PATTERNS = [
     re.compile(r"AIza[0-9A-Za-z\-_]{20,}"),
     re.compile(r"sk-[0-9A-Za-z]{20,}"),
     re.compile(r"tvly-[0-9A-Za-z\-_]{12,}"),
-    re.compile(r"GEMINI_KEY_\d+\s*=\s*\S+"),
+    re.compile(r"GEMINI_(?:API_)?KEY_?\d+\s*=\s*\S+"),
     re.compile(r"TAVILY_API_KEY\s*=\s*\S+"),
     re.compile(r"\*\*\*\*[A-Za-z0-9]{4}"),
 ]
@@ -335,28 +333,91 @@ def build_run_report_html(run_state: dict[str, Any]) -> str:
 </html>"""
 
 
-def _html_to_pdf_bytes(html_doc: str) -> bytes:
+def _plain_text_pdf_fallback(title: str, lines: list[str]) -> bytes:
+    """Pure-Python minimal PDF 1.4 generator when Playwright/Chromium is unavailable (e.g., serverless)."""
+    safe_lines = [title, ""] + lines[:45]
+    text_ops = ["BT", "/F1 11 Tf", "50 760 Td", "15 TL"]
+    for raw in safe_lines:
+        escaped = (
+            raw.encode("latin-1", "replace")
+            .decode("latin-1")
+            .replace("\\", "\\\\")
+            .replace("(", "\\(")
+            .replace(")", "\\)")
+        )[:105]
+        text_ops.append(f"({escaped}) Tj T*")
+    text_ops.append("ET")
+    stream = "\n".join(text_ops).encode("latin-1")
+
+    objs = [
+        b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+        b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
+        b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n",
+        f"4 0 obj << /Length {len(stream)} >> stream\n".encode("latin-1") + stream + b"\nendstream endobj\n",
+        b"5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for obj in objs:
+        offsets.append(len(out))
+        out.extend(obj)
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("latin-1"))
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode("latin-1"))
+    out.extend(
+        f"trailer << /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("latin-1")
+    )
+    return bytes(out)
+
+
+def _html_to_pdf_bytes(html_doc: str, *, fallback_title: str = "Syntra Report", fallback_lines: list[str] | None = None) -> bytes:
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception:
+        return _plain_text_pdf_fallback(fallback_title, fallback_lines or ["Syntra Report"])
+
     _ = get_runtime_temp_dir()
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        try:
-            page = browser.new_page()
-            page.set_content(html_doc, wait_until="load")
-            return page.pdf(
-                format="A4",
-                print_background=True,
-                margin={"top": "12mm", "right": "12mm", "bottom": "12mm", "left": "12mm"},
-            )
-        finally:
-            browser.close()
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                page = browser.new_page()
+                page.set_content(html_doc, wait_until="load")
+                return page.pdf(
+                    format="A4",
+                    print_background=True,
+                    margin={"top": "12mm", "right": "12mm", "bottom": "12mm", "left": "12mm"},
+                )
+            finally:
+                browser.close()
+    except Exception:
+        return _plain_text_pdf_fallback(fallback_title, fallback_lines or ["Syntra Report"])
 
 
 def render_results_pdf_bytes(run_state: dict[str, Any]) -> bytes:
-    return _html_to_pdf_bytes(build_results_report_html(run_state))
+    summary = (run_state.get("execution") or {}).get("result_summary") or ""
+    lines = [f"Goal: {scrub_secrets(str(run_state.get('goal', '')))}", f"Status: {run_state.get('status', '')}"]
+    if summary:
+        lines.append(f"Result: {scrub_secrets(str(summary))}")
+    return _html_to_pdf_bytes(
+        build_results_report_html(run_state),
+        fallback_title="Syntra Results Report",
+        fallback_lines=lines,
+    )
 
 
 def render_run_pdf_bytes(run_state: dict[str, Any], *, report_type: str = "results") -> bytes:
     """Render either 'results' (default, non-technical) or 'technical' PDF in memory."""
     if report_type == "technical":
-        return _html_to_pdf_bytes(build_run_report_html(run_state))
+        lines = [
+            f"Run: {run_state.get('run_id', '')}",
+            f"Goal: {scrub_secrets(str(run_state.get('goal', '')))}",
+            f"Status: {run_state.get('status', '')}",
+        ]
+        return _html_to_pdf_bytes(
+            build_run_report_html(run_state),
+            fallback_title=f"Syntra Technical Trace - {run_state.get('run_id', '')}",
+            fallback_lines=lines,
+        )
     return render_results_pdf_bytes(run_state)

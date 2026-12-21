@@ -1,0 +1,387 @@
+"""Neon Postgres persistence store for Syntra runs, append-only events, flows, and HITL outcomes."""
+
+from __future__ import annotations
+
+import logging
+import os
+from pathlib import Path
+from threading import Lock
+from typing import Any
+
+import psycopg
+from dotenv import dotenv_values
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+
+logger = logging.getLogger("syntra.db")
+
+
+def _load_env_var(names: tuple[str, ...], env_files: list[Path] | None = None) -> str | None:
+    """Resolve the first matching variable from env or .env.local/.env without logging secrets."""
+    for key in names:
+        val = os.getenv(key)
+        if val and val.strip():
+            return val.strip()
+
+    for path in env_files or [Path(".env.local"), Path(".env")]:
+        if path.exists():
+            vals = dotenv_values(path)
+            for key in names:
+                raw = vals.get(key)
+                if raw and raw.strip():
+                    return raw.strip()
+    return None
+
+
+def load_database_url(env_files: list[Path] | None = None) -> str | None:
+    """Resolve pooled DATABASE_URL / NEON_DATABASE_URL for application queries."""
+    return _load_env_var(("DATABASE_URL", "NEON_DATABASE_URL"), env_files=env_files)
+
+
+def load_unpooled_database_url(env_files: list[Path] | None = None) -> str | None:
+    """Resolve direct DATABASE_URL_UNPOOLED for schema migrations/DDL, falling back to DATABASE_URL."""
+    return _load_env_var(
+        ("DATABASE_URL_UNPOOLED", "DATABASE_URL", "NEON_DATABASE_URL"),
+        env_files=env_files,
+    )
+
+
+SCHEMA_STATEMENTS = (
+    """
+    CREATE TABLE IF NOT EXISTS syntra_runs (
+        run_id TEXT PRIMARY KEY,
+        user_id TEXT,
+        goal TEXT NOT NULL,
+        status TEXT NOT NULL,
+        active_agent TEXT,
+        risk_level TEXT NOT NULL DEFAULT 'low',
+        steps_taken INTEGER NOT NULL DEFAULT 0,
+        grounded BOOLEAN NOT NULL DEFAULT TRUE,
+        stop_reason TEXT,
+        state_json JSONB NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_syntra_runs_user_updated
+    ON syntra_runs (user_id, updated_at DESC)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_syntra_runs_updated
+    ON syntra_runs (updated_at DESC)
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS syntra_events (
+        event_id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        event_type TEXT NOT NULL,
+        agent TEXT,
+        message TEXT NOT NULL,
+        data JSONB NOT NULL DEFAULT '{}'::jsonb,
+        timestamp TIMESTAMPTZ NOT NULL
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_syntra_events_run_seq
+    ON syntra_events (run_id, seq ASC)
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS syntra_flows (
+        session_id TEXT PRIMARY KEY,
+        version INTEGER NOT NULL DEFAULT 1,
+        definition JSONB NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS syntra_hitl_outcomes (
+        gate_id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL,
+        decision TEXT NOT NULL,
+        decided_by TEXT NOT NULL,
+        risk_level TEXT NOT NULL,
+        proposed_action TEXT NOT NULL,
+        edited_action TEXT,
+        feedback TEXT NOT NULL DEFAULT '',
+        notes TEXT NOT NULL DEFAULT '',
+        outcome_json JSONB NOT NULL,
+        decided_at TIMESTAMPTZ NOT NULL
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_syntra_hitl_run
+    ON syntra_hitl_outcomes (run_id, decided_at DESC)
+    """,
+)
+
+
+class NeonDatabase:
+    """Thread-safe psycopg3 store with automatic reconnect for Neon serverless Postgres."""
+
+    def __init__(self, dsn: str, *, migration_dsn: str | None = None) -> None:
+        self._dsn = dsn
+        self._migration_dsn = migration_dsn or dsn
+        self._lock = Lock()
+        self._conn: psycopg.Connection[dict[str, Any]] | None = None
+
+    def _connect(self) -> psycopg.Connection[dict[str, Any]]:
+        if self._conn is not None and not self._conn.closed:
+            return self._conn
+        self._conn = psycopg.connect(
+            self._dsn,
+            autocommit=True,
+            row_factory=dict_row,
+            connect_timeout=10,
+        )
+        return self._conn
+
+    def _execute(self, fn):
+        with self._lock:
+            for attempt in (1, 2):
+                try:
+                    conn = self._connect()
+                    return fn(conn)
+                except (psycopg.OperationalError, psycopg.InterfaceError):
+                    if self._conn is not None:
+                        try:
+                            self._conn.close()
+                        except Exception:
+                            pass
+                        self._conn = None
+                    if attempt == 2:
+                        raise
+
+    def init_schema(self) -> None:
+        """Apply schema DDL using the direct (unpooled) connection when configured."""
+        if self._migration_dsn != self._dsn:
+            with psycopg.connect(
+                self._migration_dsn,
+                autocommit=True,
+                row_factory=dict_row,
+                connect_timeout=10,
+            ) as conn:
+                with conn.cursor() as cur:
+                    for stmt in SCHEMA_STATEMENTS:
+                        cur.execute(stmt)
+            return
+
+        def _op(conn: psycopg.Connection[dict[str, Any]]) -> None:
+            with conn.cursor() as cur:
+                for stmt in SCHEMA_STATEMENTS:
+                    cur.execute(stmt)
+
+        self._execute(_op)
+
+    def upsert_run(self, state_dict: dict[str, Any]) -> None:
+        def _op(conn: psycopg.Connection[dict[str, Any]]) -> None:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO syntra_runs (
+                        run_id, user_id, goal, status, active_agent,
+                        risk_level, steps_taken, grounded, stop_reason,
+                        state_json, created_at, updated_at
+                    ) VALUES (
+                        %(run_id)s, %(user_id)s, %(goal)s, %(status)s, %(active_agent)s,
+                        %(risk_level)s, %(steps_taken)s, %(grounded)s, %(stop_reason)s,
+                        %(state_json)s, %(created_at)s, %(updated_at)s
+                    )
+                    ON CONFLICT (run_id) DO UPDATE SET
+                        user_id = COALESCE(EXCLUDED.user_id, syntra_runs.user_id),
+                        goal = EXCLUDED.goal,
+                        status = EXCLUDED.status,
+                        active_agent = EXCLUDED.active_agent,
+                        risk_level = EXCLUDED.risk_level,
+                        steps_taken = EXCLUDED.steps_taken,
+                        grounded = EXCLUDED.grounded,
+                        stop_reason = EXCLUDED.stop_reason,
+                        state_json = EXCLUDED.state_json,
+                        updated_at = EXCLUDED.updated_at
+                    """,
+                    {
+                        "run_id": state_dict["run_id"],
+                        "user_id": state_dict.get("user_id"),
+                        "goal": state_dict["goal"],
+                        "status": state_dict["status"],
+                        "active_agent": state_dict.get("active_agent"),
+                        "risk_level": state_dict.get("risk_level", "low"),
+                        "steps_taken": int(state_dict.get("steps_taken", 0)),
+                        "grounded": bool(state_dict.get("grounded", True)),
+                        "stop_reason": state_dict.get("stop_reason"),
+                        "state_json": Jsonb(state_dict),
+                        "created_at": state_dict["created_at"],
+                        "updated_at": state_dict["updated_at"],
+                    },
+                )
+
+        self._execute(_op)
+
+    def get_run(self, run_id: str) -> dict[str, Any] | None:
+        def _op(conn: psycopg.Connection[dict[str, Any]]) -> dict[str, Any] | None:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT state_json FROM syntra_runs WHERE run_id = %s",
+                    (run_id,),
+                )
+                row = cur.fetchone()
+                return row["state_json"] if row else None
+
+        return self._execute(_op)
+
+    def list_runs(self, *, user_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        def _op(conn: psycopg.Connection[dict[str, Any]]) -> list[dict[str, Any]]:
+            with conn.cursor() as cur:
+                if user_id is not None:
+                    cur.execute(
+                        """
+                        SELECT state_json FROM syntra_runs
+                        WHERE user_id = %s
+                        ORDER BY created_at ASC
+                        LIMIT %s
+                        """,
+                        (user_id, limit),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        SELECT state_json FROM syntra_runs
+                        ORDER BY created_at ASC
+                        LIMIT %s
+                        """,
+                        (limit,),
+                    )
+                return [row["state_json"] for row in cur.fetchall()]
+
+        return self._execute(_op)
+
+    def insert_event(self, entry_dict: dict[str, Any]) -> None:
+        def _op(conn: psycopg.Connection[dict[str, Any]]) -> None:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO syntra_events (
+                        event_id, run_id, seq, event_type, agent, message, data, timestamp
+                    ) VALUES (
+                        %(event_id)s, %(run_id)s, %(seq)s, %(event_type)s,
+                        %(agent)s, %(message)s, %(data)s, %(timestamp)s
+                    )
+                    ON CONFLICT (event_id) DO NOTHING
+                    """,
+                    {
+                        "event_id": entry_dict["event_id"],
+                        "run_id": entry_dict["run_id"],
+                        "seq": int(entry_dict["seq"]),
+                        "event_type": entry_dict["event_type"],
+                        "agent": entry_dict.get("agent"),
+                        "message": entry_dict["message"],
+                        "data": Jsonb(entry_dict.get("data") or {}),
+                        "timestamp": entry_dict["timestamp"],
+                    },
+                )
+
+        self._execute(_op)
+
+    def get_events_by_run(self, run_id: str) -> list[dict[str, Any]]:
+        def _op(conn: psycopg.Connection[dict[str, Any]]) -> list[dict[str, Any]]:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT event_id, run_id, seq, event_type, agent, message, data, timestamp
+                    FROM syntra_events
+                    WHERE run_id = %s
+                    ORDER BY seq ASC
+                    """,
+                    (run_id,),
+                )
+                return list(cur.fetchall())
+
+        return self._execute(_op)
+
+    def get_max_seq_by_run(self) -> dict[str, int]:
+        def _op(conn: psycopg.Connection[dict[str, Any]]) -> dict[str, int]:
+            with conn.cursor() as cur:
+                cur.execute("SELECT run_id, MAX(seq) AS max_seq FROM syntra_events GROUP BY run_id")
+                return {row["run_id"]: int(row["max_seq"]) for row in cur.fetchall() if row["max_seq"]}
+
+        return self._execute(_op)
+
+    def upsert_flow(self, session_id: str, flow_dict: dict[str, Any]) -> None:
+        def _op(conn: psycopg.Connection[dict[str, Any]]) -> None:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO syntra_flows (session_id, version, definition, updated_at)
+                    VALUES (%s, %s, %s, NOW())
+                    ON CONFLICT (session_id) DO UPDATE SET
+                        version = EXCLUDED.version,
+                        definition = EXCLUDED.definition,
+                        updated_at = NOW()
+                    """,
+                    (session_id, int(flow_dict.get("version", 1)), Jsonb(flow_dict)),
+                )
+
+        self._execute(_op)
+
+    def get_flow(self, session_id: str) -> dict[str, Any] | None:
+        def _op(conn: psycopg.Connection[dict[str, Any]]) -> dict[str, Any] | None:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT definition FROM syntra_flows WHERE session_id = %s",
+                    (session_id,),
+                )
+                row = cur.fetchone()
+                return row["definition"] if row else None
+
+        return self._execute(_op)
+
+    def insert_hitl_outcome(self, outcome_dict: dict[str, Any]) -> None:
+        ctx = outcome_dict.get("context") or {}
+
+        def _op(conn: psycopg.Connection[dict[str, Any]]) -> None:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO syntra_hitl_outcomes (
+                        gate_id, run_id, decision, decided_by, risk_level,
+                        proposed_action, edited_action, feedback, notes,
+                        outcome_json, decided_at
+                    ) VALUES (
+                        %(gate_id)s, %(run_id)s, %(decision)s, %(decided_by)s, %(risk_level)s,
+                        %(proposed_action)s, %(edited_action)s, %(feedback)s, %(notes)s,
+                        %(outcome_json)s, %(decided_at)s
+                    )
+                    ON CONFLICT (gate_id) DO NOTHING
+                    """,
+                    {
+                        "gate_id": outcome_dict["gate_id"],
+                        "run_id": outcome_dict["run_id"],
+                        "decision": outcome_dict["decision"],
+                        "decided_by": outcome_dict["decided_by"],
+                        "risk_level": ctx.get("risk_level", "medium"),
+                        "proposed_action": ctx.get("proposed_action", ""),
+                        "edited_action": outcome_dict.get("edited_action"),
+                        "feedback": outcome_dict.get("feedback", ""),
+                        "notes": outcome_dict.get("notes", ""),
+                        "outcome_json": Jsonb(outcome_dict),
+                        "decided_at": outcome_dict["decided_at"],
+                    },
+                )
+
+        self._execute(_op)
+
+    def list_hitl_outcomes(self, run_id: str) -> list[dict[str, Any]]:
+        def _op(conn: psycopg.Connection[dict[str, Any]]) -> list[dict[str, Any]]:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT outcome_json FROM syntra_hitl_outcomes
+                    WHERE run_id = %s
+                    ORDER BY decided_at ASC
+                    """,
+                    (run_id,),
+                )
+                return [row["outcome_json"] for row in cur.fetchall()]
+
+        return self._execute(_op)

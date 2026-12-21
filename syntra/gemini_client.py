@@ -18,6 +18,7 @@ import httpx
 from dotenv import dotenv_values
 
 from syntra.event_log import EventLog
+from syntra.security import scrub_secrets_from_text
 
 logger = logging.getLogger("syntra.gemini")
 
@@ -61,8 +62,11 @@ def is_rate_limit_message(text: str) -> bool:
     )
 
 
+GEMINI_KEY_NAME_RE = re.compile(r"^GEMINI_(?:API_)?KEY_?\d+$")
+
+
 def load_gemini_keys(env_files: list[Path] | None = None) -> list[str]:
-    """Load GEMINI_KEY_1..GEMINI_KEY_N from process env and optional .env files (never logs values)."""
+    """Load GEMINI_KEY_1..N or GEMINI_API_KEY1..N from process env and optional .env files (never logs values)."""
     combined: dict[str, str] = {}
     if env_files is None:
         env_files = [Path(".env.local"), Path(".env")]
@@ -71,11 +75,11 @@ def load_gemini_keys(env_files: list[Path] | None = None) -> list[str]:
         if path.exists():
             values = dotenv_values(path)
             for k, v in values.items():
-                if k and v and k.startswith("GEMINI_KEY_") and k not in combined:
+                if k and v and GEMINI_KEY_NAME_RE.match(k) and k not in combined:
                     combined[k] = v.strip()
 
     for k, v in os.environ.items():
-        if k.startswith("GEMINI_KEY_") and v.strip():
+        if GEMINI_KEY_NAME_RE.match(k) and v.strip():
             combined[k] = v.strip()
 
     def sort_key(name: str) -> tuple[int, str]:
@@ -153,12 +157,16 @@ async def default_gemini_transport(
     if extra and extra.get("response_mime_type"):
         body["generationConfig"]["responseMimeType"] = extra["response_mime_type"]
 
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        resp = await client.post(url, params={"key": api_key}, json=body)
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(url, headers={"x-goog-api-key": api_key}, json=body)
+    except httpx.HTTPError as exc:
+        raise RuntimeError(f"Gemini transport error: {scrub_secrets_from_text(str(exc))}") from None
 
-    if resp.status_code == 429 or is_rate_limit_message(resp.text):
-        raise RateLimitError(f"Gemini rate limited (status={resp.status_code})", status_code=resp.status_code)
-    resp.raise_for_status()
+    if resp.status_code in (429, 500, 502, 503, 504) or is_rate_limit_message(resp.text):
+        raise RateLimitError(f"Gemini transient/rate-limit error (status={resp.status_code})", status_code=resp.status_code)
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Gemini API error (status={resp.status_code})")
     data = resp.json()
     text = ""
     candidates = data.get("candidates") or []
@@ -407,7 +415,10 @@ class GeminiClient:
                     self._cache[key_hash] = CacheEntry(value=payload, expires_at=self._clock() + self.cache_ttl_s)
                 return payload
             except Exception as exc:
-                err_text = str(exc)
+                err_text = scrub_secrets_from_text(str(exc))
+                for k in self._keys:
+                    if k.raw_key:
+                        err_text = err_text.replace(k.raw_key, "[REDACTED]")
                 last_error = err_text
                 if isinstance(exc, RateLimitError) or is_rate_limit_message(err_text):
                     backoff = self._mark_rate_limited(rec, self._clock())
@@ -443,6 +454,8 @@ class GeminiClient:
                         data={"attempt": attempts, "max_retries": self.max_retries},
                     )
                     continue
+                if err_text != str(exc):
+                    raise RuntimeError(err_text) from None
                 raise
 
         snap = [k.to_snapshot(self._clock()) for k in self._keys]

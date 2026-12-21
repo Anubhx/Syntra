@@ -4,6 +4,7 @@ import * as Tabs from "@radix-ui/react-tabs";
 import { motion } from "framer-motion";
 import gsap from "gsap";
 import { SolarIcon } from "./Icons.jsx";
+import { EASE_ARRAY, GSAP_EASE, REVEAL_DELAY, REVEAL_DURATION } from "../motion.js";
 
 function prefersReducedMotion() {
   if (typeof window === "undefined" || !window.matchMedia) return false;
@@ -24,8 +25,8 @@ export function EventLogPanel({ events }) {
         if (last) {
           gsap.fromTo(
             last,
-            { x: -12, opacity: 0 },
-            { x: 0, opacity: 1, duration: 0.28, ease: "power2.out" }
+            { y: 8, opacity: 0 },
+            { y: 0, opacity: 1, duration: 0.25, ease: GSAP_EASE, clearProps: "transform" }
           );
         }
       }
@@ -40,7 +41,7 @@ export function EventLogPanel({ events }) {
       aria-labelledby="event-log-title"
       initial={{ opacity: 0, y: 12 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1], delay: 0.14 }}
+      transition={{ duration: REVEAL_DURATION, ease: EASE_ARRAY, delay: REVEAL_DELAY }}
     >
       <div className="card-header">
         <div className="card-title-group">

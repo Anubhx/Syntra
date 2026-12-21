@@ -1,20 +1,21 @@
 import React from "react";
-import { SolarIcon } from "./Icons.jsx";
 
 /**
  * Single small header badge reflecting collapsed system health:
- * invisible/neutral when ok, noticeable (icon + short text) only when degraded/blocked.
+ * crisp neutral-green pill when ok (matches Modern Redesign), amber/red when degraded/blocked.
  */
 export function SystemHealthBadge({ health }) {
   const status = health?.status || "ok";
   if (status === "ok") {
     return (
       <span
-        className="health-badge-subtle"
+        className="pill pill-ok health-pill"
         aria-label="System health: ok"
         title="System operational"
       >
-        <SolarIcon name="check-circle-linear" size={14} />
+        <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true">
+          <circle cx="4" cy="4" r="4" fill="currentColor" />
+        </svg>
         <span>System ready</span>
       </span>
     );
@@ -22,15 +23,17 @@ export function SystemHealthBadge({ health }) {
   const isBlocked = status === "blocked";
   return (
     <span
-      className={`badge ${isBlocked ? "badge-high" : "badge-warn"}`}
+      className={`pill ${isBlocked ? "pill-high" : "pill-warn"} health-pill`}
       role="status"
       aria-live="polite"
     >
-      <SolarIcon
-        name={isBlocked ? "danger-triangle-linear" : "clock-circle-linear"}
-        size={14}
-      />
-      <span>{isBlocked ? "Service unavailable" : "Degraded capacity"}</span>
+      <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true">
+        <circle cx="4" cy="4" r="4" fill="currentColor" />
+      </svg>
+      <span>
+        <strong>{isBlocked ? "Action needed:" : "Notice:"}</strong>{" "}
+        <span>{isBlocked ? "Service unavailable" : "Degraded capacity"}</span>
+      </span>
     </span>
   );
 }

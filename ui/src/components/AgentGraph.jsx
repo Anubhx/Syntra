@@ -13,6 +13,7 @@ import ReactFlow, {
 } from "reactflow";
 import "reactflow/dist/base.css";
 import { SolarIcon, StatusBadge } from "./Icons.jsx";
+import { EASE_ARRAY, REVEAL_DELAY, REVEAL_DURATION } from "../motion.js";
 
 const AGENT_REGISTRY = [
   { type: "planner", label: "Planner", description: "Splits a goal into ordered, risk-tagged steps.", icon: "routing-2-bold-duotone" },
@@ -111,7 +112,7 @@ function buildRFEdges(flowEdges, activeAgent, runStatus) {
   });
 }
 
-export function AgentGraph({ activeAgent, runStatus }) {
+export function AgentGraph({ activeAgent, runStatus, getAuthToken }) {
   const [flowVersion, setFlowVersion] = useState(1);
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState(
     buildRFNodes(DEFAULT_FLOW.nodes, activeAgent, runStatus)
@@ -217,9 +218,12 @@ export function AgentGraph({ activeAgent, runStatus }) {
       edges: rfEdges.map((e) => ({ id: e.id, source: e.source, target: e.target })),
     };
     try {
+      const token = getAuthToken ? await getAuthToken() : null;
+      const headers = { "Content-Type": "application/json" };
+      if (token) headers.Authorization = `Bearer ${token}`;
       const res = await fetch("/api/flow", {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify(payload),
       });
       if (!res.ok) {
@@ -257,7 +261,7 @@ export function AgentGraph({ activeAgent, runStatus }) {
       aria-labelledby="agent-graph-title"
       initial={{ opacity: 0, y: 12 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1], delay: 0.05 }}
+      transition={{ duration: REVEAL_DURATION, ease: EASE_ARRAY, delay: REVEAL_DELAY }}
     >
       <div className="card-header">
         <div className="card-title-group">
@@ -345,7 +349,7 @@ export function AgentGraph({ activeAgent, runStatus }) {
                   >
                     {AGENT_REGISTRY.map((a) => (
                       <option key={a.type} value={a.type}>
-                        {a.label} — {a.description}
+                        {a.label}: {a.description}
                       </option>
                     ))}
                   </select>

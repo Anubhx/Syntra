@@ -7,6 +7,7 @@ import re
 from fastapi.testclient import TestClient
 
 from syntra.api import app, runtime
+from syntra.auth import require_clerk_user
 from syntra.flow import default_flow_definition
 from syntra.pdf_report import build_results_report_html, build_run_report_html
 
@@ -112,13 +113,17 @@ def test_report_endpoint_defaults_to_results_pdf():
         execution=run_state["execution"],
         verification=run_state["verification"],
     )
-    client = TestClient(app)
-    res_default = client.get("/api/runs/run_s12_api/report.pdf")
-    assert res_default.status_code == 200
-    assert res_default.content.startswith(b"%PDF-")
-    assert "results.pdf" in res_default.headers.get("content-disposition", "")
+    app.dependency_overrides[require_clerk_user] = lambda: {"sub": "user_test_reports"}
+    try:
+        client = TestClient(app)
+        res_default = client.get("/api/runs/run_s12_api/report.pdf")
+        assert res_default.status_code == 200
+        assert res_default.content.startswith(b"%PDF-")
+        assert "results.pdf" in res_default.headers.get("content-disposition", "")
 
-    res_tech = client.get("/api/runs/run_s12_api/report.pdf?type=technical")
-    assert res_tech.status_code == 200
-    assert res_tech.content.startswith(b"%PDF-")
-    assert "technical-trace.pdf" in res_tech.headers.get("content-disposition", "")
+        res_tech = client.get("/api/runs/run_s12_api/report.pdf?type=technical")
+        assert res_tech.status_code == 200
+        assert res_tech.content.startswith(b"%PDF-")
+        assert "technical-trace.pdf" in res_tech.headers.get("content-disposition", "")
+    finally:
+        app.dependency_overrides.clear()

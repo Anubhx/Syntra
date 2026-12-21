@@ -7,3 +7,11 @@ class ResizeObserverMock {
   disconnect() {}
 }
 globalThis.ResizeObserver = globalThis.ResizeObserver || ResizeObserverMock;
+
+// jsdom doesn't implement IntersectionObserver, which Framer Motion uses for whileInView reveals.
+class IntersectionObserverMock {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+globalThis.IntersectionObserver = globalThis.IntersectionObserver || IntersectionObserverMock;
