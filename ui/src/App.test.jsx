@@ -69,7 +69,7 @@ describe("Stage 11a — Simplified Primary View", () => {
 });
 
 describe("AgentGraph (ReactFlow)", () => {
-  it("renders all four custom agent nodes inside ReactFlow", () => {
+  it("renders all four custom agent nodes inside ReactFlow and restricts add/remove to the modal dialog", async () => {
     const { container } = render(<AgentGraph activeAgent="reviewer" runStatus="awaiting_hitl" />);
     expect(container.querySelector(".react-flow")).toBeInTheDocument();
     expect(screen.getByText("Planner")).toBeInTheDocument();
@@ -77,6 +77,15 @@ describe("AgentGraph (ReactFlow)", () => {
     expect(screen.getByText("Reviewer")).toBeInTheDocument();
     expect(screen.getByText("Executor")).toBeInTheDocument();
     expect(screen.getByText("Paused at HITL")).toBeInTheDocument();
+    // No add/remove node buttons directly on the canvas
+    expect(screen.queryByRole("button", { name: /Add Node/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Remove/i })).not.toBeInTheDocument();
+    // Open Radix Dialog modal to add/remove
+    await userEvent.click(screen.getByRole("button", { name: /Edit flow/i }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Add Node/i })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Close flow editor/i }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 });
 
