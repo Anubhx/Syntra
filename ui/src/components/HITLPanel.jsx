@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
-import { StatusBadge } from "./Icons.jsx";
+import { motion } from "framer-motion";
+import { SolarIcon, StatusBadge } from "./Icons.jsx";
 
 export function HITLPanel({ gate, onDecision, disabled = false }) {
   const [editedAction, setEditedAction] = useState("");
@@ -14,18 +15,37 @@ export function HITLPanel({ gate, onDecision, disabled = false }) {
 
   if (!gate) {
     return (
-      <section className="panel" aria-labelledby="hitl-title">
-        <div className="panel-header">
-          <div>
-            <h2 id="hitl-title">HITL Approval Gate</h2>
-            <span className="panel-sub">Before Executor acts</span>
+      <motion.section
+        className="card col-span-4"
+        aria-labelledby="hitl-title"
+        initial={{ opacity: 0, y: 12 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1], delay: 0.1 }}
+      >
+        <div className="card-header">
+          <div className="card-title-group">
+            <div className="card-icon">
+              <SolarIcon name="shield-user-bold-duotone" size={20} />
+            </div>
+            <div>
+              <h2 id="hitl-title">HITL Approval Gate</h2>
+              <span className="card-sub">Before Executor acts</span>
+            </div>
           </div>
           <StatusBadge variant="ok" label="Clear" />
         </div>
-        <p className="hitl-empty">
-          No action is waiting for human approval. Medium and high-risk actions pause this run here.
-        </p>
-      </section>
+
+        <div className="empty-state">
+          <div className="empty-state-icon">
+            <SolarIcon name="shield-check-bold-duotone" size={24} />
+          </div>
+          <h3>No action awaiting approval</h3>
+          <p>
+            Low-risk plans auto-pass with an audit log entry. Medium and
+            high-risk actions pause here for operator review.
+          </p>
+        </div>
+      </motion.section>
     );
   }
 
@@ -44,14 +64,25 @@ export function HITLPanel({ gate, onDecision, disabled = false }) {
   };
 
   return (
-    <section className="panel" aria-labelledby="hitl-title">
-      <div className="panel-header">
-        <div>
-          <h2 id="hitl-title">HITL Approval Gate</h2>
-          <span className="panel-sub mono">gate {gate.gate_id}</span>
+    <motion.section
+      className="card hitl-card-active col-span-4"
+      aria-labelledby="hitl-title"
+      initial={{ opacity: 0, y: 12 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+    >
+      <div className="card-header">
+        <div className="card-title-group">
+          <div className="card-icon" style={{ background: "var(--status-warn-bg)", color: "var(--status-warn-ink)", borderColor: "var(--status-warn-border)" }}>
+            <SolarIcon name="shield-warning-bold-duotone" size={20} />
+          </div>
+          <div>
+            <h2 id="hitl-title">HITL Approval Gate</h2>
+            <span className="card-sub mono">gate {gate.gate_id}</span>
+          </div>
         </div>
         <StatusBadge
-          variant={gate.risk_level === "high" ? "high" : "pending"}
+          variant={gate.risk_level === "high" ? "high" : "warn"}
           label={`${gate.risk_level.toUpperCase()} Risk`}
         />
       </div>
@@ -85,7 +116,7 @@ export function HITLPanel({ gate, onDecision, disabled = false }) {
         <input
           id="hitl-notes-input"
           type="text"
-          className="goal-input"
+          className="goal-input goal-input-plain"
           placeholder="Optional audit note"
           value={notes}
           onChange={(e) => setNotes(e.target.value)}
@@ -93,13 +124,14 @@ export function HITLPanel({ gate, onDecision, disabled = false }) {
       </div>
 
       {error && (
-        <p role="alert" className="panel-sub">
+        <p role="alert" className="card-sub" style={{ color: "var(--status-high-ink)" }}>
           {error}
         </p>
       )}
 
       <div className="hitl-controls">
-        <button
+        <motion.button
+          whileTap={{ scale: 0.97 }}
           type="button"
           className="btn btn-primary"
           disabled={disabled}
@@ -111,17 +143,21 @@ export function HITLPanel({ gate, onDecision, disabled = false }) {
             })
           }
         >
-          Approve
-        </button>
-        <button
+          <SolarIcon name="check-circle-linear" size={16} />
+          <span>Approve</span>
+        </motion.button>
+        <motion.button
+          whileTap={{ scale: 0.97 }}
           type="button"
           className="btn"
           disabled={disabled}
           onClick={handleEdit}
         >
-          Edit &amp; Approve
-        </button>
-        <button
+          <SolarIcon name="pen-new-square-linear" size={16} />
+          <span>Edit &amp; Approve</span>
+        </motion.button>
+        <motion.button
+          whileTap={{ scale: 0.97 }}
           type="button"
           className="btn btn-danger"
           disabled={disabled}
@@ -133,9 +169,10 @@ export function HITLPanel({ gate, onDecision, disabled = false }) {
             })
           }
         >
-          Reject
-        </button>
+          <SolarIcon name="close-circle-linear" size={16} />
+          <span>Reject</span>
+        </motion.button>
       </div>
-    </section>
+    </motion.section>
   );
 }

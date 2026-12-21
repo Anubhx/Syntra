@@ -1,20 +1,56 @@
-import React from "react";
-import { StatusBadge } from "./Icons.jsx";
+import React, { useEffect, useRef } from "react";
+import { motion } from "framer-motion";
+import gsap from "gsap";
+import { SolarIcon, StatusBadge } from "./Icons.jsx";
+
+function prefersReducedMotion() {
+  if (typeof window === "undefined" || !window.matchMedia) return false;
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
 
 export function KeyRotationPanel({ snapshot }) {
   const keys = snapshot?.keys || [];
   const usage = snapshot?.usage || { total_calls: 0, total_tokens: 0, runs_tracked: 0 };
   const cache = snapshot?.cache || { hits: 0, misses: 0 };
+  const prevRotationsRef = useRef({});
+  const rowRefs = useRef({});
+
+  useEffect(() => {
+    if (prefersReducedMotion()) return;
+    keys.forEach((k) => {
+      const prev = prevRotationsRef.current[k.slot] ?? k.total_rotations;
+      if (k.total_rotations > prev && rowRefs.current[k.slot]) {
+        gsap.fromTo(
+          rowRefs.current[k.slot],
+          { x: -6, boxShadow: "0 0 0 3px hsla(36, 90%, 50%, 0.35)" },
+          { x: 0, boxShadow: "0 0 0 0px hsla(36, 90%, 50%, 0)", duration: 0.6, ease: "power2.out" }
+        );
+      }
+      prevRotationsRef.current[k.slot] = k.total_rotations;
+    });
+  }, [keys]);
 
   return (
-    <section className="panel" aria-labelledby="keys-title">
-      <div className="panel-header">
-        <div>
-          <h2 id="keys-title">Gemini Key Rotation</h2>
-          <span className="panel-sub mono">{snapshot?.model || "gemini-3.5-flash-lite"}</span>
+    <motion.section
+      className="card card-secondary col-span-5"
+      aria-labelledby="keys-title"
+      initial={{ opacity: 0, y: 12 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1], delay: 0.18 }}
+    >
+      <div className="card-header">
+        <div className="card-title-group">
+          <div className="card-icon">
+            <SolarIcon name="key-bold-duotone" size={20} />
+          </div>
+          <div>
+            <h2 id="keys-title">Gemini Key Rotation</h2>
+            <span className="card-sub mono">{snapshot?.model || "gemini-3.5-flash-lite"}</span>
+          </div>
         </div>
-        <span className="panel-sub mono">
-          {snapshot?.limits_per_key?.rpm ?? 15} RPM / key
+        <span className="badge badge-running mono">
+          <SolarIcon name="clock-circle-linear" size={13} />
+          <span>{snapshot?.limits_per_key?.rpm ?? 15} RPM / key</span>
         </span>
       </div>
 
@@ -22,18 +58,33 @@ export function KeyRotationPanel({ snapshot }) {
         {keys.map((key) => {
           const cooling = key.status === "cooling_down";
           return (
-            <div key={key.slot} className="key-row" role="listitem">
-              <div className="key-meta">
-                <span className="key-id mono">
-                  Key {key.slot} · {key.masked_id}
-                </span>
-                <span className="key-stats mono">
-                  {key.total_calls} calls · {key.total_rotations} rotations
-                  {cooling ? ` · cooldown ${key.cooldown_remaining_s}s` : ""}
-                </span>
+            <div
+              key={key.slot}
+              ref={(el) => {
+                rowRefs.current[key.slot] = el;
+              }}
+              className={`key-row${cooling ? " is-cooling" : ""}`}
+              role="listitem"
+            >
+              <div className="key-left">
+                <div className="key-icon">
+                  <SolarIcon
+                    name={cooling ? "lock-keyhole-bold-duotone" : "key-minimalistic-linear"}
+                    size={16}
+                  />
+                </div>
+                <div className="key-meta">
+                  <span className="key-id mono">
+                    Key {key.slot} · {key.masked_id}
+                  </span>
+                  <span className="key-stats mono">
+                    {key.total_calls} calls · {key.total_rotations} rotations
+                    {cooling ? ` · cooldown ${key.cooldown_remaining_s}s` : ""}
+                  </span>
+                </div>
               </div>
               <StatusBadge
-                variant={cooling ? "pending" : "ok"}
+                variant={cooling ? "warn" : "ok"}
                 label={cooling ? "Cooling Down" : "Available"}
               />
             </div>
@@ -57,6 +108,6 @@ export function KeyRotationPanel({ snapshot }) {
           <span className="usage-lbl">Cache Hits</span>
         </div>
       </div>
-    </section>
+    </motion.section>
   );
 }

@@ -1,60 +1,84 @@
 /*
- * Syntra Design System Tokens
- * One hue family (--hue: 214) across every surface, border, ink, and state shade.
- * No neutral grays, no mixed color temperatures, no thin weights below 16px.
+ * Syntra Light-Theme Console Design System
+ *
+ * Hue Family: Deep Cobalt-Teal (--hue: 192)
+ * Every neutral, surface, border, and shadow is tinted subtly toward hue 192
+ * over a warm off-white canvas. Semantic status colors are explicitly coded
+ * (ready = green, running = accent teal, waiting/cooling = amber, high = crimson)
+ * and always paired with a Solar icon + clear text label.
  */
 
 :root {
-  --hue: 214;
+  --hue: 192;
 
-  /* Surface ramp (dark slate-cobalt control plane) */
-  --bg-canvas: hsl(var(--hue), 34%, 7%);
-  --bg-surface: hsl(var(--hue), 30%, 11%);
-  --bg-elevated: hsl(var(--hue), 28%, 14%);
-  --bg-hover: hsl(var(--hue), 28%, 18%);
-  --bg-active: hsl(var(--hue), 36%, 20%);
+  /* ── Surface Scale ───────────────────────────────────────────── */
+  --bg-canvas: #F5F4F0;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #F0F3F3;
+  --bg-elevated: #FAFBFB;
+  --bg-hover: #EBF0F1;
 
-  /* Hairlines & borders */
-  --border-subtle: hsla(var(--hue), 38%, 68%, 0.14);
-  --border-strong: hsla(var(--hue), 44%, 72%, 0.28);
-  --border-accent: hsla(var(--hue), 72%, 68%, 0.62);
+  /* ── Border Scale (accent-tinted) ───────────────────────────── */
+  --border-subtle: hsla(var(--hue), 22%, 28%, 0.12);
+  --border-default: hsla(var(--hue), 24%, 28%, 0.20);
+  --border-strong: hsla(var(--hue), 38%, 26%, 0.34);
+  --border-accent: hsla(var(--hue), 76%, 25%, 0.65);
 
-  /* Ink ramp (WCAG AA+ contrast on --bg-surface) */
-  --ink-primary: hsl(var(--hue), 42%, 93%);
-  --ink-secondary: hsl(var(--hue), 28%, 76%);
-  --ink-muted: hsl(var(--hue), 22%, 62%);
+  /* ── Ink Scale (WCAG AA+ on #FFFFFF and #F5F4F0) ────────────── */
+  --ink-primary: #101A1E;
+  --ink-secondary: #3D4F56;
+  --ink-muted: #586B72;
+  --ink-on-accent: #FFFFFF;
 
-  /* Unified single-hue state shades (always paired with icon + word label) */
-  --state-accent: hsl(var(--hue), 78%, 68%);
-  --state-accent-bg: hsla(var(--hue), 72%, 52%, 0.16);
+  /* ── Accent Scale (single hue family: Deep Cobalt-Teal) ─────── */
+  --accent: hsl(var(--hue), 76%, 25%);          /* #0F5C6E */
+  --accent-hover: hsl(var(--hue), 80%, 20%);    /* #0A4654 */
+  --accent-active: hsl(var(--hue), 82%, 16%);
+  --accent-soft: hsl(var(--hue), 44%, 93%);     /* #E5F1F4 */
+  --accent-border: hsla(var(--hue), 72%, 28%, 0.34);
 
-  --state-ok-ink: hsl(var(--hue), 58%, 84%);
-  --state-ok-border: hsla(var(--hue), 62%, 72%, 0.42);
-  --state-ok-bg: hsla(var(--hue), 50%, 36%, 0.24);
+  /* ── Semantic Status Tokens ─────────────────────────────────── */
+  --status-ok-ink: #0A5F43;
+  --status-ok-bg: #E6F4EE;
+  --status-ok-border: #B3DEC9;
+  --status-ok-dot: #0E875F;
 
-  --state-pending-ink: hsl(var(--hue), 76%, 86%);
-  --state-pending-border: hsla(var(--hue), 74%, 68%, 0.56);
-  --state-pending-bg: hsla(var(--hue), 60%, 42%, 0.26);
+  --status-run-ink: var(--accent);
+  --status-run-bg: var(--accent-soft);
+  --status-run-border: var(--accent-border);
+  --status-run-dot: var(--accent);
 
-  --state-high-ink: hsl(var(--hue), 88%, 94%);
-  --state-high-border: hsl(var(--hue), 84%, 72%);
-  --state-high-bg: hsla(var(--hue), 72%, 44%, 0.34);
+  --status-warn-ink: #8A4F00;
+  --status-warn-bg: #FEF4DF;
+  --status-warn-border: #F2D08C;
+  --status-warn-dot: #C47500;
 
-  /* Tinted shadows (never neutral gray/black) */
-  --shadow-surface: 0 10px 28px -18px hsla(var(--hue), 58%, 4%, 0.85);
-  --shadow-elevated: 0 14px 36px -20px hsla(var(--hue), 62%, 5%, 0.92);
+  --status-high-ink: #961F1F;
+  --status-high-bg: #FDECEC;
+  --status-high-border: #F0B6B6;
+  --status-high-dot: #C53030;
 
-  /* Typography */
-  --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  /* ── Shadow Scale (accent-tinted, never neutral gray) ───────── */
+  --shadow-xs: 0 1px 2px hsla(var(--hue), 42%, 16%, 0.05);
+  --shadow-sm: 0 2px 6px -1px hsla(var(--hue), 40%, 16%, 0.06),
+               0 1px 2px -1px hsla(var(--hue), 40%, 16%, 0.04);
+  --shadow-md: 0 8px 22px -8px hsla(var(--hue), 42%, 16%, 0.11),
+               0 2px 6px -2px hsla(var(--hue), 38%, 16%, 0.06);
+  --shadow-accent: 0 10px 24px -10px hsla(var(--hue), 72%, 24%, 0.28);
 
-  --text-xs: 0.75rem;   /* 12px */
-  --text-sm: 0.875rem;  /* 14px */
-  --text-base: 1rem;    /* 16px */
-  --text-lg: 1.125rem;  /* 18px */
-  --text-xl: 1.5rem;    /* 24px */
+  /* ── Typography Scale ───────────────────────────────────────── */
+  --font-display: "Switzer", "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  /* Spacing (4px base grid) */
+  --text-xs: 0.75rem;    /* 12px */
+  --text-sm: 0.875rem;   /* 14px */
+  --text-base: 0.9375rem;/* 15px */
+  --text-md: 1rem;       /* 16px */
+  --text-lg: 1.125rem;   /* 18px */
+  --text-xl: 1.5rem;     /* 24px */
+
+  /* ── Spacing Scale (4px base unit) ──────────────────────────── */
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -63,12 +87,13 @@
   --space-6: 24px;
   --space-8: 32px;
 
-  /* Radius */
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
+  /* ── Radius Scale ───────────────────────────────────────────── */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
 
-  /* Motion */
+  /* ── Motion Tokens ──────────────────────────────────────────── */
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --duration-fast: 160ms;
   --duration-base: 240ms;
@@ -87,33 +112,31 @@ body {
   background-color: var(--bg-canvas);
   color: var(--ink-primary);
   font-family: var(--font-sans);
-  font-size: var(--text-base);
+  font-size: 16px;
   font-weight: 400;
   line-height: 1.5;
   overflow-x: clip;
   -webkit-font-smoothing: antialiased;
 }
 
-/* Eased multi-stop gradient (avoids harsh 2-stop banding) */
 .app-shell {
   min-height: 100svh;
   background-image: radial-gradient(
-    ellipse 90% 42% at 50% -10%,
-    hsla(var(--hue), 58%, 34%, 0.24) 0%,
-    hsla(var(--hue), 52%, 26%, 0.14) 28%,
-    hsla(var(--hue), 44%, 18%, 0.06) 58%,
-    hsla(var(--hue), 34%, 7%, 0) 100%
+    ellipse 85% 38% at 50% -12%,
+    hsla(var(--hue), 52%, 42%, 0.09) 0%,
+    hsla(var(--hue), 42%, 52%, 0.04) 38%,
+    hsla(var(--hue), 30%, 62%, 0) 100%
   );
   background-repeat: no-repeat;
 }
 
-/* Never remove focus rings */
+/* On-brand visible focus rings across every interactive element */
 :focus-visible {
-  outline: 2px solid var(--state-accent);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
-/* Slashed zeros everywhere monospace text appears */
+/* Technical monospace with slashed zeros and tabular alignment */
 .mono,
 code,
 pre,
@@ -122,11 +145,10 @@ time {
   font-variant-numeric: slashed-zero tabular-nums;
 }
 
-/* Keep button labels on one line at all viewport widths */
 button {
   font-family: var(--font-sans);
-  font-weight: 500;
   font-size: var(--text-sm);
+  font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
 }

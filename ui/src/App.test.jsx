@@ -62,7 +62,7 @@ describe("HITLPanel outcomes", () => {
 describe("EventLogPanel & KeyRotationPanel", () => {
   it("updates when new events arrive", () => {
     const { rerender } = render(<EventLogPanel events={[]} />);
-    expect(screen.getByText(/No events yet/i)).toBeInTheDocument();
+    expect(screen.getByText(/Trace stream is standing by/i)).toBeInTheDocument();
 
     rerender(
       <EventLogPanel
@@ -109,13 +109,14 @@ describe("EventLogPanel & KeyRotationPanel", () => {
 });
 
 describe("Design-system & accessibility guardrails", () => {
-  it("enforces focus-visible, svh units, slashed zeros, and no horizontal scroll in tokens.css", () => {
+  it("enforces light-theme tokens, focus-visible, svh units, slashed zeros, and no horizontal scroll", () => {
     const css = fs.readFileSync(path.resolve(__dirname, "./tokens.css"), "utf-8");
     expect(css).toContain(":focus-visible");
     expect(css).toContain("100svh");
     expect(css).toContain("slashed-zero");
     expect(css).toContain("overflow-x: clip");
     expect(css).toContain("white-space: nowrap");
+    expect(css).toContain("#F5F4F0");
     expect(css).not.toMatch(/outline:\s*none/i);
   });
 });

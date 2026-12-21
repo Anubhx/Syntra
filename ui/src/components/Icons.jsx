@@ -1,47 +1,38 @@
 import React from "react";
+import { Icon } from "@iconify/react";
+import { motion } from "framer-motion";
 
-export function IconCheck() {
+export function SolarIcon({ name, size = 18, className = "" }) {
   return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path d="M3.5 8.5L6.5 11.5L12.5 4.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
+    <Icon
+      icon={`solar:${name}`}
+      width={size}
+      height={size}
+      aria-hidden="true"
+      className={className}
+    />
   );
 }
 
-export function IconAlert() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path d="M8 2.2L14 13H2L8 2.2Z" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
-      <path d="M8 6.5V9.5M8 11.4V11.6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-export function IconClock() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <circle cx="8" cy="8" r="5.8" stroke="currentColor" strokeWidth="1.6" />
-      <path d="M8 4.8V8.2L10.4 9.6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-export function IconNode() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-      <rect x="2.5" y="2.5" width="6" height="6" rx="1.5" stroke="currentColor" strokeWidth="1.6" />
-      <rect x="11.5" y="11.5" width="6" height="6" rx="1.5" stroke="currentColor" strokeWidth="1.6" />
-      <path d="M8.5 5.5H12.5C13.6 5.5 14.5 6.4 14.5 7.5V11.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-    </svg>
-  );
-}
+const VARIANT_ICONS = {
+  ok: "check-circle-linear",
+  running: "refresh-circle-linear",
+  warn: "clock-circle-linear",
+  high: "danger-triangle-linear",
+};
 
 export function StatusBadge({ variant = "ok", label }) {
-  const Icon = variant === "high" ? IconAlert : variant === "pending" ? IconClock : IconCheck;
+  const iconName = VARIANT_ICONS[variant] || VARIANT_ICONS.ok;
   return (
-    <span className={`badge badge-${variant}`}>
-      <Icon />
+    <motion.span
+      layout
+      initial={false}
+      animate={{ opacity: 1, scale: 1 }}
+      transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+      className={`badge badge-${variant}`}
+    >
+      <SolarIcon name={iconName} size={14} />
       <span>{label}</span>
-    </span>
+    </motion.span>
   );
 }

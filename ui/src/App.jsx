@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useState } from "react";
+import { MotionConfig, motion } from "framer-motion";
 import { AgentGraph } from "./components/AgentGraph.jsx";
 import { EventLogPanel } from "./components/EventLogPanel.jsx";
 import { HITLPanel } from "./components/HITLPanel.jsx";
-import { IconNode, StatusBadge } from "./components/Icons.jsx";
+import { SolarIcon, StatusBadge } from "./components/Icons.jsx";
 import { KeyRotationPanel } from "./components/KeyRotationPanel.jsx";
 
 const DEFAULT_SNAPSHOT = {
@@ -130,78 +131,101 @@ export default function App() {
     }
   };
 
+  const roleMarkers = [
+    { id: "planner", label: "P", title: "Planner" },
+    { id: "researcher", label: "R", title: "Researcher" },
+    { id: "reviewer", label: "V", title: "Reviewer" },
+  ];
+
   return (
-    <div className="app-shell">
-      <div className="shell-inner">
-        <header className="topbar">
-          <div className="brand">
-            <div className="brand-mark" aria-hidden="true">
-              <IconNode />
+    <MotionConfig reducedMotion="user">
+      <div className="app-shell">
+        <div className="console-container">
+          <header className="topbar">
+            <div className="brand">
+              <div className="brand-mark" aria-hidden="true">
+                <SolarIcon name="widget-5-bold-duotone" size={22} />
+              </div>
+              <div>
+                <h1>Syntra</h1>
+                <p>Synchronized intelligence working together</p>
+              </div>
             </div>
-            <div>
-              <h1>Syntra</h1>
-              <p>Synchronized intelligence working together</p>
+
+            <div className="topbar-meta">
+              <div className="role-cluster" aria-label="Four active agent roles">
+                {roleMarkers.map((role) => (
+                  <span
+                    key={role.id}
+                    className={`role-chip mono${activeAgent === role.id ? " is-active" : ""}`}
+                    title={role.title}
+                  >
+                    {role.label}
+                  </span>
+                ))}
+                <span className="role-chip role-chip-extra mono" title="Executor">
+                  +1
+                </span>
+              </div>
+              <StatusBadge
+                variant={keySnapshot.live_keys_configured ? "ok" : "warn"}
+                label={keySnapshot.live_keys_configured ? "Keys Loaded" : "Demo Pool"}
+              />
             </div>
-          </div>
+          </header>
 
-          <div className="topbar-meta">
-            <div
-              className={`chip-group${busy ? " is-fading" : ""}`}
-              aria-label="Four active agent roles"
+          <main className="console-grid">
+            <motion.section
+              className="command-bar col-span-12"
+              aria-label="Start orchestration run"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
             >
-              <span className="chip-stack-item mono" title="Planner">P</span>
-              <span className="chip-stack-item mono" title="Researcher">R</span>
-              <span className="chip-stack-item mono" title="Reviewer">V</span>
-              <span className="chip-stack-item chip-stack-count mono">+1</span>
-            </div>
-            <StatusBadge
-              variant={keySnapshot.live_keys_configured ? "ok" : "pending"}
-              label={keySnapshot.live_keys_configured ? "Keys Loaded" : "Demo Pool"}
-            />
-          </div>
-        </header>
+              <div className="command-input-wrap">
+                <span className="command-input-icon">
+                  <SolarIcon name="command-linear" size={18} />
+                </span>
+                <input
+                  type="text"
+                  className="goal-input"
+                  aria-label="Run goal"
+                  value={goal}
+                  onChange={(e) => setGoal(e.target.value)}
+                  placeholder="Describe a goal for Syntra’s agent pipeline"
+                />
+              </div>
+              <div className="command-actions">
+                <motion.button
+                  whileTap={{ scale: 0.97 }}
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busy}
+                  onClick={() => startRun("high")}
+                >
+                  <SolarIcon name="shield-warning-linear" size={17} />
+                  <span>Run High-Risk</span>
+                </motion.button>
+                <motion.button
+                  whileTap={{ scale: 0.97 }}
+                  type="button"
+                  className="btn"
+                  disabled={busy}
+                  onClick={() => startRun("low")}
+                >
+                  <SolarIcon name="play-linear" size={17} />
+                  <span>Run Low-Risk</span>
+                </motion.button>
+              </div>
+            </motion.section>
 
-        <section className="run-bar" aria-label="Start orchestration run">
-          <input
-            type="text"
-            className="goal-input"
-            aria-label="Run goal"
-            value={goal}
-            onChange={(e) => setGoal(e.target.value)}
-            placeholder="Describe a goal for Syntra"
-          />
-          <div className="run-actions">
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={busy}
-              onClick={() => startRun("high")}
-            >
-              Run High-Risk
-            </button>
-            <button
-              type="button"
-              className="btn"
-              disabled={busy}
-              onClick={() => startRun("low")}
-            >
-              Run Low-Risk
-            </button>
-          </div>
-        </section>
-
-        <main className="grid-main">
-          <div style={{ display: "flex", flexDirection: "column", gap: "20px", minWidth: 0 }}>
             <AgentGraph activeAgent={activeAgent} runStatus={runStatus} />
-            <EventLogPanel events={events} />
-          </div>
-
-          <div style={{ display: "flex", flexDirection: "column", gap: "20px", minWidth: 0 }}>
             <HITLPanel gate={pendingGate} onDecision={handleDecision} disabled={busy} />
+            <EventLogPanel events={events} />
             <KeyRotationPanel snapshot={keySnapshot} />
-          </div>
-        </main>
+          </main>
+        </div>
       </div>
-    </div>
+    </MotionConfig>
   );
 }
