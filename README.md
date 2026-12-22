@@ -60,6 +60,7 @@ flowchart LR
 | No Clerk key | Sign-in is refused | A shared test instance is used |
 
 - Each run records which AI answered it. A run started with Gemini is never finished by the simulation.
+- **Links are opened before you see them.** For lists with links (jobs, companies, places), plain code in `syntra/link_check.py` opens every page. Closed, expired, wrong-place and too-senior openings are left out, with the reason shown. The model can't add a link that wasn't checked. Sites that block automatic checks are marked "Not confirmed".
 - **The Executor has no tools.** It writes a result; it can't deploy, send or change anything outside Syntra, and the app says so on every answer.
 
 ## Identity and permissions
@@ -144,7 +145,10 @@ Set these for **Production**. Without the first four, Syntra refuses to work rat
 | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | Yes | Use a `pk_live_` key: test instances are for development |
 | `CLERK_AUTHORIZED_PARTIES` | Recommended | Your site's origin, for example `https://syntra.example.com`. Sessions made for other sites are refused |
 | `SYNTRA_ALLOWED_ORIGINS` | No | Other sites whose pages may call the API. None by default |
+| `SYNTRA_RUNS_PER_DAY` | No | New runs per account in 24 hours. 50 by default. Each account can also start 8 a minute and have 3 working at once, counted across all servers |
 | `SYNTRA_ENV=production` | Outside Vercel | Turns on the strict behaviour above. Vercel is detected |
+
+`regions` in `vercel.json` is `sin1` because the database is in Singapore (`ap-southeast-1`). Keep the two together: every run makes dozens of database calls.
 
 Vercel previews are strict too: give Preview its own variables and its own database branch, or runs there are refused.
 
@@ -178,5 +182,6 @@ require_notes_on_reject: true
 - **Evaluating agent trajectories:** The eval harness (`syntra/evals.py`) verifies schema validity and concrete invariants (e.g., high-risk reviews always require HITL). It does *not* score overall plan quality or research completeness — doing that reliably requires human grading or a dedicated judge model outside the free-tier budget.
 - **Safe tool use:** Idempotent `request_id`s and HITL gates cover double-execution and unreviewed high-risk actions. However, the Executor currently trusts the Reviewer's `risk_level` label; there is no post-execution side-effect verifier comparing actual tool mutations against the approved action text.
 - **Time limit on Vercel:** Vercel ends a request at 60 seconds (`maxDuration` in `vercel.json`), so agents stop themselves at 45 and the run says so. A run whose server died anyway is closed after five silent minutes. If your plan allows longer requests, raise `maxDuration` and `run_seconds()` in `syntra/config.py` together.
-- **Limits are per server instance:** request and concurrency limits live in memory, so several instances each allow the full amount.
+- **Runs work inside a web request.** That keeps the system small, but Vercel's request limit caps how long agents can work. Longer jobs need a queue with separate workers.
+- **There is no way to delete a run yet.** Runs and approval records are kept until someone removes them from the database.
 - **Approving your own run:** the person who starts a run is the one who approves it. Requiring a second person would need a team model.

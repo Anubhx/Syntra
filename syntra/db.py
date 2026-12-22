@@ -6,13 +6,16 @@ import logging
 import os
 from datetime import timedelta
 from pathlib import Path
-from threading import Lock
-from typing import Any
+from queue import Empty, LifoQueue
+from threading import BoundedSemaphore
+from typing import Any, Callable, TypeVar
 
 import psycopg
 from dotenv import dotenv_values
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
+
+from syntra.guards import RunLimitReached, RunLimits
 
 logger = logging.getLogger("syntra.db")
 
@@ -154,13 +157,21 @@ SCHEMA_STATEMENTS = (
     """,
 )
 
+T = TypeVar("T")
 RUN_META = ("ai_mode", "workflow_id")
 _RUN_COLUMNS = "state_json, ai_mode, workflow_id"
+_SUMMARY_COLUMNS = "run_id, user_id, goal, status, active_agent, risk_level, grounded, stop_reason, ai_mode, workflow_id, created_at, updated_at"
+_BUSY = "status IN ('pending', 'running') AND updated_at > NOW() - interval '5 minutes'"
 _SCHEMA_LOCK = 7_308_126  # one instance migrates at a time
 
 
 def _run_from_row(row: dict[str, Any]) -> dict[str, Any]:
     return {**row["state_json"], **{k: row[k] for k in RUN_META}}
+
+
+def _lock_account(cur: psycopg.Cursor[dict[str, Any]], user_id: str | None) -> None:
+    """Until this transaction ends, nobody else can count or add runs for this account."""
+    cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"runs:{user_id}",))
 
 
 def _insert_outcome(cur: psycopg.Cursor[dict[str, Any]], outcome: dict[str, Any], *, on_conflict: str = "") -> None:
@@ -195,40 +206,56 @@ def _insert_outcome(cur: psycopg.Cursor[dict[str, Any]], outcome: dict[str, Any]
 
 
 class NeonDatabase:
-    """Thread-safe psycopg3 store with automatic reconnect for Neon serverless Postgres."""
+    """Postgres store with a small connection pool, so one slow query doesn't hold up every request."""
 
-    def __init__(self, dsn: str, *, migration_dsn: str | None = None) -> None:
+    def __init__(self, dsn: str, *, migration_dsn: str | None = None, max_connections: int = 5) -> None:
         self._dsn = dsn
         self._migration_dsn = migration_dsn or dsn
-        self._lock = Lock()
-        self._conn: psycopg.Connection[dict[str, Any]] | None = None
+        self._idle: LifoQueue[psycopg.Connection[dict[str, Any]]] = LifoQueue()
+        self._slots = BoundedSemaphore(max_connections)
 
     def _connect(self) -> psycopg.Connection[dict[str, Any]]:
-        if self._conn is not None and not self._conn.closed:
-            return self._conn
-        self._conn = psycopg.connect(
+        return psycopg.connect(
             self._dsn,
             autocommit=True,
             row_factory=dict_row,
             connect_timeout=10,
+            prepare_threshold=None,  # Neon's pooler hands each statement to any backend
         )
-        return self._conn
 
-    def _execute(self, fn):
-        with self._lock:
+    def _idle_connection(self) -> psycopg.Connection[dict[str, Any]] | None:
+        while True:
+            try:
+                conn = self._idle.get_nowait()
+            except Empty:
+                return None
+            if not conn.closed:
+                return conn
+
+    def _execute(self, fn: Callable[[psycopg.Connection[dict[str, Any]]], T]) -> T:
+        if not self._slots.acquire(timeout=10):
+            raise psycopg.OperationalError("All database connections are busy.")
+        try:
+            conn = self._idle_connection() or self._connect()
             for attempt in (1, 2):
                 try:
-                    conn = self._connect()
-                    return fn(conn)
+                    result = fn(conn)
+                    break
                 except (psycopg.OperationalError, psycopg.InterfaceError):
-                    if self._conn is not None:
-                        try:
-                            self._conn.close()
-                        except Exception:
-                            pass
-                        self._conn = None
+                    # The server closed it while idle (Neon sleeps, functions freeze). Others are likely gone too.
+                    conn.close()
+                    while (stale := self._idle_connection()) is not None:
+                        stale.close()
                     if attempt == 2:
                         raise
+                    conn = self._connect()
+                except BaseException:
+                    self._idle.put(conn)
+                    raise
+            self._idle.put(conn)
+            return result
+        finally:
+            self._slots.release()
 
     def init_schema(self) -> None:
         """Apply schema DDL using the direct (unpooled) connection when configured."""
@@ -238,53 +265,81 @@ class NeonDatabase:
                 for stmt in SCHEMA_STATEMENTS:
                     cur.execute(stmt)
 
+    def admit_run(self, state_dict: dict[str, Any], limits: RunLimits) -> None:
+        """Store a new run if the account is within its limits, checked and stored as one step."""
+        user_id = state_dict.get("user_id")
+
+        def _op(conn: psycopg.Connection[dict[str, Any]]) -> None:
+            with conn.transaction(), conn.cursor() as cur:
+                _lock_account(cur, user_id)
+                cur.execute(
+                    f"""
+                    SELECT count(*) FILTER (WHERE created_at > NOW() - interval '1 minute') AS minute,
+                           count(*) FILTER (WHERE {_BUSY}) AS running,
+                           count(*) FILTER (WHERE created_at > NOW() - interval '1 day') AS day
+                    FROM syntra_runs WHERE user_id = %s AND updated_at > NOW() - interval '1 day'
+                    """,
+                    (user_id,),
+                )
+                used = cur.fetchone() or {}
+                for kind, limit in (("day", limits.per_day), ("running", limits.running), ("minute", limits.per_minute)):
+                    if used[kind] >= limit:
+                        raise RunLimitReached(kind)
+                self._write_run(cur, state_dict)
+
+        self._execute(_op)
+
     def upsert_run(self, state_dict: dict[str, Any]) -> None:
         def _op(conn: psycopg.Connection[dict[str, Any]]) -> None:
             with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    INSERT INTO syntra_runs (
-                        run_id, user_id, goal, status, active_agent,
-                        risk_level, steps_taken, grounded, stop_reason,
-                        state_json, ai_mode, workflow_id, created_at, updated_at
-                    ) VALUES (
-                        %(run_id)s, %(user_id)s, %(goal)s, %(status)s, %(active_agent)s,
-                        %(risk_level)s, %(steps_taken)s, %(grounded)s, %(stop_reason)s,
-                        %(state_json)s, %(ai_mode)s, %(workflow_id)s, %(created_at)s, %(updated_at)s
-                    )
-                    ON CONFLICT (run_id) DO UPDATE SET
-                        user_id = COALESCE(EXCLUDED.user_id, syntra_runs.user_id),
-                        goal = EXCLUDED.goal,
-                        status = EXCLUDED.status,
-                        active_agent = EXCLUDED.active_agent,
-                        risk_level = EXCLUDED.risk_level,
-                        steps_taken = EXCLUDED.steps_taken,
-                        grounded = EXCLUDED.grounded,
-                        stop_reason = EXCLUDED.stop_reason,
-                        state_json = EXCLUDED.state_json,
-                        ai_mode = COALESCE(EXCLUDED.ai_mode, syntra_runs.ai_mode),
-                        workflow_id = COALESCE(EXCLUDED.workflow_id, syntra_runs.workflow_id),
-                        updated_at = EXCLUDED.updated_at
-                    """,
-                    {
-                        "run_id": state_dict["run_id"],
-                        "user_id": state_dict.get("user_id"),
-                        "goal": state_dict["goal"],
-                        "status": state_dict["status"],
-                        "active_agent": state_dict.get("active_agent"),
-                        "risk_level": state_dict.get("risk_level", "low"),
-                        "steps_taken": int(state_dict.get("steps_taken", 0)),
-                        "grounded": bool(state_dict.get("grounded", True)),
-                        "stop_reason": state_dict.get("stop_reason"),
-                        "state_json": Jsonb({k: v for k, v in state_dict.items() if k not in RUN_META}),
-                        "ai_mode": state_dict.get("ai_mode"),
-                        "workflow_id": state_dict.get("workflow_id"),
-                        "created_at": state_dict["created_at"],
-                        "updated_at": state_dict["updated_at"],
-                    },
-                )
+                self._write_run(cur, state_dict)
 
         self._execute(_op)
+
+    @staticmethod
+    def _write_run(cur: psycopg.Cursor[dict[str, Any]], state_dict: dict[str, Any]) -> None:
+        cur.execute(
+            """
+            INSERT INTO syntra_runs (
+                run_id, user_id, goal, status, active_agent,
+                risk_level, steps_taken, grounded, stop_reason,
+                state_json, ai_mode, workflow_id, created_at, updated_at
+            ) VALUES (
+                %(run_id)s, %(user_id)s, %(goal)s, %(status)s, %(active_agent)s,
+                %(risk_level)s, %(steps_taken)s, %(grounded)s, %(stop_reason)s,
+                %(state_json)s, %(ai_mode)s, %(workflow_id)s, %(created_at)s, %(updated_at)s
+            )
+            ON CONFLICT (run_id) DO UPDATE SET
+                user_id = COALESCE(EXCLUDED.user_id, syntra_runs.user_id),
+                goal = EXCLUDED.goal,
+                status = EXCLUDED.status,
+                active_agent = EXCLUDED.active_agent,
+                risk_level = EXCLUDED.risk_level,
+                steps_taken = EXCLUDED.steps_taken,
+                grounded = EXCLUDED.grounded,
+                stop_reason = EXCLUDED.stop_reason,
+                state_json = EXCLUDED.state_json,
+                ai_mode = COALESCE(EXCLUDED.ai_mode, syntra_runs.ai_mode),
+                workflow_id = COALESCE(EXCLUDED.workflow_id, syntra_runs.workflow_id),
+                updated_at = EXCLUDED.updated_at
+            """,
+            {
+                "run_id": state_dict["run_id"],
+                "user_id": state_dict.get("user_id"),
+                "goal": state_dict["goal"],
+                "status": state_dict["status"],
+                "active_agent": state_dict.get("active_agent"),
+                "risk_level": state_dict.get("risk_level", "low"),
+                "steps_taken": int(state_dict.get("steps_taken", 0)),
+                "grounded": bool(state_dict.get("grounded", True)),
+                "stop_reason": state_dict.get("stop_reason"),
+                "state_json": Jsonb({k: v for k, v in state_dict.items() if k not in RUN_META}),
+                "ai_mode": state_dict.get("ai_mode"),
+                "workflow_id": state_dict.get("workflow_id"),
+                "created_at": state_dict["created_at"],
+                "updated_at": state_dict["updated_at"],
+            },
+        )
 
     def close_abandoned(self, silent_for: timedelta, reason: str) -> list[dict[str, Any]]:
         """Fail runs still marked as working that nothing has touched for `silent_for`."""
@@ -307,11 +362,12 @@ class NeonDatabase:
         return self._execute(_op)
 
     def claim_gate(
-        self, run_id: str, gate_id: str, outcome: dict[str, Any] | None = None
+        self, run_id: str, gate_id: str, outcome: dict[str, Any] | None = None, *, max_running: int | None = None
     ) -> dict[str, Any] | None:
         """Flip a run from awaiting_hitl to running; returns None if another caller got there first.
 
         The approval record is written in the same transaction, so a gate is never decided without one.
+        With `max_running`, raises RunLimitReached (and changes nothing) if the account is already that busy.
         """
 
         def _op(conn: psycopg.Connection[dict[str, Any]]) -> dict[str, Any] | None:
@@ -325,13 +381,19 @@ class NeonDatabase:
                     WHERE run_id = %s
                       AND status = 'awaiting_hitl'
                       AND state_json->'pending_gate'->>'gate_id' = %s
-                    RETURNING {_RUN_COLUMNS}
+                    RETURNING {_RUN_COLUMNS}, user_id
                     """,
                     (run_id, gate_id),
                 )
                 row = cur.fetchone()
                 if row is None:
                     return None
+                if max_running is not None:
+                    owner = row["user_id"]
+                    _lock_account(cur, owner)
+                    cur.execute(f"SELECT count(*) AS n FROM syntra_runs WHERE user_id = %s AND run_id <> %s AND {_BUSY}", (owner, run_id))
+                    if cur.fetchone()["n"] >= max_running:
+                        raise RunLimitReached("running")  # undoes the update above
                 if outcome is not None:
                     _insert_outcome(cur, outcome)
                 return _run_from_row(row)
@@ -377,23 +439,53 @@ class NeonDatabase:
 
         return self._execute(_op)
 
-    def insert_event(self, entry_dict: dict[str, Any]) -> None:
-        def _op(conn: psycopg.Connection[dict[str, Any]]) -> None:
+    def run_summaries(self, user_id: str, limit: int = 100) -> list[dict[str, Any]]:
+        """What a list shows, without each run's evidence and messages. Runs waiting for a person always fit."""
+
+        def _op(conn: psycopg.Connection[dict[str, Any]]) -> list[dict[str, Any]]:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    SELECT {_SUMMARY_COLUMNS} FROM syntra_runs WHERE user_id = %s
+                    ORDER BY (status = 'awaiting_hitl') DESC, created_at DESC LIMIT %s
+                    """,
+                    (user_id, limit),
+                )
+                return sorted(cur.fetchall(), key=lambda r: r["created_at"])
+
+        return self._execute(_op)
+
+    def waiting_runs(self, user_id: str, gate_id: str | None = None) -> list[dict[str, Any]]:
+        def _op(conn: psycopg.Connection[dict[str, Any]]) -> list[dict[str, Any]]:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    SELECT {_RUN_COLUMNS} FROM syntra_runs
+                    WHERE user_id = %(user)s AND status = 'awaiting_hitl'
+                      AND (%(gate)s::text IS NULL OR state_json->'pending_gate'->>'gate_id' = %(gate)s)
+                    ORDER BY created_at DESC LIMIT 100
+                    """,
+                    {"user": user_id, "gate": gate_id},
+                )
+                return [_run_from_row(row) for row in cur.fetchall()]
+
+        return self._execute(_op)
+
+    def insert_event(self, entry_dict: dict[str, Any]) -> int:
+        """Append an event and return its number, counted here so servers taking turns on a run agree."""
+
+        def _op(conn: psycopg.Connection[dict[str, Any]]) -> int:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    INSERT INTO syntra_events (
-                        event_id, run_id, seq, event_type, agent, message, data, timestamp
-                    ) VALUES (
-                        %(event_id)s, %(run_id)s, %(seq)s, %(event_type)s,
-                        %(agent)s, %(message)s, %(data)s, %(timestamp)s
-                    )
-                    ON CONFLICT (event_id) DO NOTHING
+                    INSERT INTO syntra_events (event_id, run_id, seq, event_type, agent, message, data, timestamp)
+                    SELECT %(event_id)s, %(run_id)s, COALESCE(MAX(seq), 0) + 1, %(event_type)s, %(agent)s, %(message)s, %(data)s, %(timestamp)s
+                    FROM syntra_events WHERE run_id = %(run_id)s
+                    RETURNING seq
                     """,
                     {
                         "event_id": entry_dict["event_id"],
                         "run_id": entry_dict["run_id"],
-                        "seq": int(entry_dict["seq"]),
                         "event_type": entry_dict["event_type"],
                         "agent": entry_dict.get("agent"),
                         "message": entry_dict["message"],
@@ -401,8 +493,9 @@ class NeonDatabase:
                         "timestamp": entry_dict["timestamp"],
                     },
                 )
+                return int(cur.fetchone()["seq"])
 
-        self._execute(_op)
+        return self._execute(_op)
 
     def get_events_by_run(self, run_id: str) -> list[dict[str, Any]]:
         def _op(conn: psycopg.Connection[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -412,19 +505,11 @@ class NeonDatabase:
                     SELECT event_id, run_id, seq, event_type, agent, message, data, timestamp
                     FROM syntra_events
                     WHERE run_id = %s
-                    ORDER BY seq ASC
+                    ORDER BY seq ASC, timestamp ASC
                     """,
                     (run_id,),
                 )
                 return list(cur.fetchall())
-
-        return self._execute(_op)
-
-    def get_max_seq_by_run(self) -> dict[str, int]:
-        def _op(conn: psycopg.Connection[dict[str, Any]]) -> dict[str, int]:
-            with conn.cursor() as cur:
-                cur.execute("SELECT run_id, MAX(seq) AS max_seq FROM syntra_events GROUP BY run_id")
-                return {row["run_id"]: int(row["max_seq"]) for row in cur.fetchall() if row["max_seq"]}
 
         return self._execute(_op)
 

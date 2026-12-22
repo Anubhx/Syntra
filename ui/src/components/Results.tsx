@@ -19,6 +19,8 @@ export function Answer({ run }: { run: Run }) {
   const items = run.execution?.items ?? [];
   const columns = [...new Set(items.flatMap((item) => Object.keys(item)))];
   const v = run.verification;
+  const leftOut = (run.raw_evidence ?? []).filter((e) => e.link_status === "closed" || e.link_status === "listing");
+  const checkedLinks = items.some((item) => "link_check" in item);
   if (!summary && !items.length) return null;
 
   return (
@@ -52,20 +54,37 @@ export function Answer({ run }: { run: Run }) {
         </div>
       )}
 
+      {leftOut.length > 0 && (
+        <details className="claims">
+          <summary><Icon name="close" size={14} />{leftOut.length} {leftOut.length === 1 ? "link" : "links"} opened and left out</summary>
+          <ul>
+            {leftOut.map((e) => {
+              const url = safeUrl(e.url);
+              return (
+                <li key={e.url}>
+                  <span className="unmatched">{e.link_note}</span>
+                  {url ? <a href={url} target="_blank" rel="noopener noreferrer">{e.title}</a> : e.title}
+                </li>
+              );
+            })}
+          </ul>
+        </details>
+      )}
+
       {v && v.total_claims > 0 && (
         <details className="claims">
           <summary>
             <Icon name={v.flagged_claims ? "alert" : "check"} size={14} />
-            {v.verified_claims} of {v.total_claims} claims matched a source
+            {checkedLinks ? `${v.verified_claims} of ${v.total_claims} links confirmed open` : `${v.verified_claims} of ${v.total_claims} claims matched a source`}
           </summary>
-          <p className="hint">A match means the wording overlaps a search result. It is not proof the claim is true.</p>
+          <p className="hint">{checkedLinks ? "Each page was opened and read. A posting can still close after that." : "A match means the wording overlaps a search result. It is not proof the claim is true."}</p>
           <ul>
             {(v.checks ?? []).map((check, i) => {
               const url = safeUrl(check.evidence_url);
               return (
                 <li key={i}>
                   <span className={check.verdict === "verified" ? "matched" : "unmatched"}>
-                    {check.verdict === "verified" ? "Matched" : "No match"}
+                    {checkedLinks ? (check.verdict === "verified" ? "Open" : "Not confirmed") : check.verdict === "verified" ? "Matched" : "No match"}
                   </span>
                   {check.claim}
                   {url && <a href={url} target="_blank" rel="noopener noreferrer">{check.evidence || url}</a>}

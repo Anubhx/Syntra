@@ -19,7 +19,7 @@ from syntra.contracts import (
 )
 from syntra.event_log import EventLog
 from syntra.gemini_client import GeminiClient
-from syntra.security import scrub_secrets_from_text
+from syntra.security import fence_evidence, scrub_secrets_from_text
 
 PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
 
@@ -189,7 +189,7 @@ class ResearcherAgent(SyntraAgent):
     ) -> AgentMessage:
         evidence_block = (
             f"\n\nREAL raw search results (ground your findings and URLs strictly in these — do NOT invent URLs):\n"
-            f"{json.dumps(raw_evidence, indent=2)}\n"
+            f"{fence_evidence(raw_evidence)}\n"
             if raw_evidence
             else "\n\nNo external search results were returned.\n"
         )
@@ -265,7 +265,7 @@ class ExecutorAgent(SyntraAgent):
                 "Copy exact real URLs from raw search results below; never invent placeholder URLs."
             )
         evidence_block = (
-            f"\n\nRaw search evidence (use exact titles and URLs):\n{json.dumps(raw_evidence, indent=2)}\n"
+            f"\n\nRaw search evidence (use exact titles and URLs):\n{fence_evidence(raw_evidence)}\n"
             if raw_evidence
             else ""
         )

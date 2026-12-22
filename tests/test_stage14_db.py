@@ -34,17 +34,13 @@ class FakeNeonDatabase:
             rows = [r for r in rows if r.get("user_id") == user_id]
         return rows[:limit]
 
-    def insert_event(self, entry_dict: dict[str, Any]) -> None:
-        self.events.append(entry_dict)
+    def insert_event(self, entry_dict: dict[str, Any]) -> int:
+        seq = 1 + max((e["seq"] for e in self.events if e["run_id"] == entry_dict["run_id"]), default=0)
+        self.events.append({**entry_dict, "seq": seq})
+        return seq
 
     def get_events_by_run(self, run_id: str) -> list[dict[str, Any]]:
         return [e for e in self.events if e["run_id"] == run_id]
-
-    def get_max_seq_by_run(self) -> dict[str, int]:
-        out: dict[str, int] = {}
-        for e in self.events:
-            out[e["run_id"]] = max(out.get(e["run_id"], 0), int(e["seq"]))
-        return out
 
     def save_flow(self, session_id: str, flow_dict: dict[str, Any], *, base_version: int | None) -> bool:
         current = self.flows.get(session_id)

@@ -15,6 +15,8 @@ from syntra.flow import (
 )
 from syntra.gemini_client import AllKeysExhausted, GeminiClient
 from syntra.guards import BudgetExceeded, BudgetGuard, RunBudgets
+from syntra.link_check import JOB_GOAL, LinkChecker, plain_goal, usable
+from syntra.search_tool import JOB_SITES
 from syntra.security import scrub_secrets_from_text, wrap_untrusted_data
 from syntra.state import RunState, StateStore
 
@@ -32,6 +34,7 @@ class Orchestrator:
         budgets: RunBudgets | None = None,
         verifier: Any | None = None,
         search_tool: Any | None = None,
+        link_checker: LinkChecker | None = None,
     ) -> None:
         self.client = client
         self.event_log = event_log or client.event_log or EventLog()
@@ -41,6 +44,7 @@ class Orchestrator:
         self.budgets = budgets or RunBudgets()
         self.verifier = verifier
         self.search_tool = search_tool
+        self.link_checker = link_checker
 
         self.planner = PlannerAgent(client, event_log=self.event_log)
         self.researcher = ResearcherAgent(client, event_log=self.event_log)
@@ -149,6 +153,7 @@ class Orchestrator:
         plan_payload: dict[str, Any] = {"goal": goal, "steps": [], "assumptions": [], "overall_risk_level": "low"}
         research_payload: dict[str, Any] = {"findings": [], "open_questions": [], "tool_calls_used": 0}
         raw_evidence: list[dict[str, Any]] = []
+        left_out: list[dict[str, Any]] = []
         is_grounded = True
         last_msg_id: str | None = None
         action_to_execute = goal
@@ -167,7 +172,8 @@ class Orchestrator:
                 idx = topo_order.index(node_id)
                 plan_payload = saved.plan or plan_payload
                 research_payload = saved.research or research_payload
-                raw_evidence = saved.raw_evidence
+                raw_evidence = usable(saved.raw_evidence)
+                left_out = [e for e in saved.raw_evidence if e not in raw_evidence]
                 is_grounded = saved.grounded
                 verification_summary = saved.verification
                 final_risk = (saved.review or {}).get("risk_level", ctx.risk_level)
@@ -236,15 +242,37 @@ class Orchestrator:
                 elif node.agent_type == "researcher":
                     tool_count = guard.consume_tool_call("researcher")
                     if self.search_tool is not None:
-                        search_resp = await guard.within(self.search_tool.search(goal, run_id=rid))
+                        check_links = self.link_checker is not None and self.link_checker.applies(plan_payload)
+                        query = plain_goal(goal)
+                        recent = check_links and bool(JOB_GOAL.search(query))
+                        search_args = {"recent": True} if recent else {}
+                        search_resp = await guard.within(self.search_tool.search(query, run_id=rid, **search_args))
                         raw_evidence = [r.model_dump() for r in search_resp.results]
                         is_grounded = search_resp.grounded
+                        left_out = []
+                        if check_links and raw_evidence:
+
+                            async def search_more(query: str) -> list[dict[str, Any]]:
+                                if recent:
+                                    found = await self.search_tool.search(query, run_id=rid, recent=True, sites=JOB_SITES)
+                                else:
+                                    found = await self.search_tool.search(f"{query} official site", run_id=rid)
+                                return [r.model_dump() for r in found.results]
+
+                            # Three model calls still have to fit after this.
+                            raw_evidence, left_out = await guard.within(
+                                self.link_checker.refine(
+                                    query, raw_evidence, run_id=rid, more=search_more, seconds=min(18.0, guard.left_s() - 16.0)
+                                )
+                            )
                         self.state_store.update(
                             rid,
                             writer="orchestrator",
-                            raw_evidence=raw_evidence,
+                            raw_evidence=raw_evidence + left_out,
                             grounded=is_grounded,
                         )
+                        if left_out and not raw_evidence:
+                            return self._finish_degraded(rid, self._nothing_open(goal, left_out))
                     self.event_log.append(
                         run_id=rid,
                         event_type="tool_call",
@@ -305,7 +333,8 @@ class Orchestrator:
                     node_proposed_action = action_to_execute
                     node_reasoning = msg.reasoning
                     node_risk = final_risk
-                    reviewer_requires_hitl = bool(review_payload.get("requires_hitl", False))
+                    # A goal that tried to steer the agents is never waved through on the agents' own say.
+                    reviewer_requires_hitl = bool(review_payload.get("requires_hitl", False)) or untrusted_flagged
                     self.state_store.update(
                         rid,
                         writer="orchestrator",
@@ -343,12 +372,22 @@ class Orchestrator:
                     last_msg_id = msg.id
                     latest_msg_by_node[node_id] = msg.id
                     exec_payload = dict(msg.payload)
+                    nothing_found = "Couldn't find specific company listings matching this request."
+                    link_result: dict[str, Any] | None = None
+                    if self.link_checker is not None and self.link_checker.applies(plan_payload) and any(
+                        "link_status" in e for e in raw_evidence
+                    ):
+                        items, summary, link_result = self.link_checker.enforce(
+                            goal, exec_payload.get("items") or [], plan_payload.get("required_item_fields") or [], raw_evidence, left_out
+                        )
+                        exec_payload["items"], exec_payload["result_summary"] = items, summary
+                        nothing_found = self._nothing_open(goal, left_out)
 
                     # Hard-boundary deliverable-shape validation (Stage 13c)
                     try:
                         validate_deliverable_shape(plan_payload, exec_payload)
                     except ValueError as val_exc:
-                        honest_msg = "Couldn't find specific company listings matching this request."
+                        honest_msg = nothing_found
                         self.event_log.append(
                             run_id=rid,
                             event_type="deliverable_validation_failed",
@@ -370,7 +409,9 @@ class Orchestrator:
                         )
                         return self.state_store.get(rid)
 
-                    if self.verifier is not None and verification_summary is not None:
+                    if link_result is not None:
+                        self.state_store.update(rid, writer="orchestrator", verification=link_result)
+                    elif self.verifier is not None and verification_summary is not None:
                         exec_check = self.verifier.verify(
                             run_id=rid,
                             draft_text=exec_payload.get("result_summary", ""),
@@ -568,6 +609,14 @@ class Orchestrator:
             pending_gate=None,
         )
         return target_idx, revision_num
+
+    @staticmethod
+    def _nothing_open(goal: str, left_out: list[dict[str, Any]]) -> str:
+        noun = "openings" if JOB_GOAL.search(plain_goal(goal)) else "results"
+        return (
+            f"No {noun} that are still open were found. {len(left_out)} {'link was' if len(left_out) == 1 else 'links were'} "
+            "opened and left out because they were closed, expired or unsuitable. Try a wider search."
+        )
 
     def _finish_degraded(self, run_id: str, reason: str) -> RunState:
         return self.state_store.update(

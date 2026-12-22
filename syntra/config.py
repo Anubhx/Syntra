@@ -24,3 +24,11 @@ def run_seconds() -> float:
     database writes come out of that too, so agents get less.
     """
     return 45.0 if os.getenv("VERCEL") == "1" else 60.0
+
+
+def runs_per_day() -> int:
+    """New runs one account may start in 24 hours. Every run spends shared Gemini and search quota."""
+    try:
+        return max(1, int(os.getenv("SYNTRA_RUNS_PER_DAY", "")))
+    except ValueError:
+        return 50

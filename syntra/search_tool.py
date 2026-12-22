@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from functools import partial
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal
 
@@ -50,6 +51,12 @@ def load_tavily_key(env_files: list[Path] | None = None) -> str | None:
     return env_val.strip() if env_val and env_val.strip() else None
 
 
+# Where single openings are published, for a second, narrower search.
+JOB_SITES = [
+    "boards.greenhouse.io", "jobs.lever.co", "jobs.ashbyhq.com", "apply.workable.com", "jobs.smartrecruiters.com",
+    "wellfound.com", "linkedin.com/jobs", "internshala.com", "cutshort.io", "instahyre.com", "hirist.tech", "foundit.in",
+]
+
 GroundingFn = Callable[[str], Awaitable[list[dict[str, Any]]]]
 TavilyFn = Callable[[str], Awaitable[list[dict[str, Any]]]]
 
@@ -88,7 +95,7 @@ async def default_gemini_grounding(query: str, *, model: str | None = None) -> l
     return results
 
 
-async def default_tavily_search(query: str, *, api_key: str | None = None) -> list[dict[str, Any]]:
+async def default_tavily_search(query: str, *, api_key: str | None = None, recent: bool = False, sites: list[str] | None = None) -> list[dict[str, Any]]:
     """Fallback search via Tavily's REST API."""
     key = api_key or load_tavily_key()
     if not key:
@@ -100,7 +107,9 @@ async def default_tavily_search(query: str, *, api_key: str | None = None) -> li
                 "api_key": key,
                 "query": query,
                 "search_depth": "basic",
-                "max_results": 8,
+                "max_results": 15 if recent else 8,
+                **({"time_range": "month"} if recent else {}),
+                **({"include_domains": sites} if sites else {}),
             },
         )
     if resp.status_code != 200:
@@ -140,7 +149,8 @@ class SearchTool:
                 data=data,
             )
 
-    async def search(self, query: str, *, run_id: str | None = None) -> SearchResponse:
+    async def search(self, query: str, *, run_id: str | None = None, recent: bool = False, sites: list[str] | None = None) -> SearchResponse:
+        """`recent` asks for pages from the last month, for things that go out of date such as job openings."""
         self._log(
             run_id,
             "search_query",
@@ -184,7 +194,8 @@ class SearchTool:
 
         # 2. Fallback: Tavily API
         try:
-            raw_fallback = await self._tavily_fn(query)
+            tavily = partial(self._tavily_fn, recent=recent, sites=sites) if (recent or sites) and self._tavily_fn is default_tavily_search else self._tavily_fn
+            raw_fallback = await tavily(query)
             validated_fb = [
                 SearchResult(
                     title=r["title"],
