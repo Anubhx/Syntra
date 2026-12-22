@@ -132,6 +132,14 @@ class ExecutionRateLimiter:
             self._active[client_key] += 1
             return True, ""
 
+    def try_hold(self, client_key: str) -> bool:
+        """Take a concurrency slot for work that resumes (not a new request, so no rate counting)."""
+        with self._lock:
+            if self._active[client_key] >= self.max_concurrent:
+                return False
+            self._active[client_key] += 1
+            return True
+
     def release(self, client_key: str) -> None:
         with self._lock:
             if self._active[client_key] > 0:

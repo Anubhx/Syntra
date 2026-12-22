@@ -12,7 +12,13 @@ import jwt
 from dotenv import dotenv_values
 from fastapi import HTTPException, Request
 
+from syntra.config import is_deployed
+
 DEFAULT_CLERK_PUBLISHABLE_KEY = "pk_test_Ym9zcy1wb2xsaXdvZy00MzI5LmNsZXJrLmFjY291bnRzLmRldiQ"
+
+
+class AuthNotConfigured(RuntimeError):
+    """Sign-in can't be verified because Clerk isn't set up."""
 
 
 def _resolve_publishable_key(env_files: list[Path] | None = None) -> str:
@@ -37,6 +43,8 @@ def _resolve_publishable_key(env_files: list[Path] | None = None) -> str:
                 if raw and raw.strip():
                     return raw.strip()
 
+    if is_deployed():
+        raise AuthNotConfigured("No Clerk publishable key is set on this deployment.")
     return DEFAULT_CLERK_PUBLISHABLE_KEY
 
 
@@ -77,33 +85,44 @@ def verify_clerk_token(token: str) -> dict[str, Any]:
         signing_key.key,
         algorithms=["RS256"],
         issuer=issuer,
-        options={"verify_aud": False},
+        leeway=5,
+        options={"verify_aud": False, "require": ["exp", "iat", "sub"]},
     )
     if not claims.get("sub"):
         raise jwt.InvalidTokenError("Missing subject claim.")
+    # Clerk puts the origin the session was made for in `azp`. When a list is set, nothing else is accepted.
+    parties = [p.strip().rstrip("/") for p in os.getenv("CLERK_AUTHORIZED_PARTIES", "").split(",") if p.strip()]
+    if parties and claims.get("azp") not in parties:
+        raise jwt.InvalidTokenError("Token was issued for another site.")
     return claims
 
 
-def extract_bearer_or_query_token(request: Request) -> str | None:
+def auth_configured() -> bool:
+    try:
+        get_clerk_issuer_and_jwks()
+        return True
+    except Exception:
+        return False
+
+
+def extract_bearer_token(request: Request) -> str | None:
+    """Tokens are only read from the header: in a URL they would end up in logs and browser history."""
     auth_header = request.headers.get("authorization") or ""
     if auth_header.lower().startswith("bearer "):
-        token = auth_header[7:].strip()
-        if token:
-            return token
-    # EventSource and PDF download links cannot send custom Authorization headers.
-    if request.url.path.endswith("/events/stream") or request.url.path.endswith("/report.pdf"):
-        q_token = (request.query_params.get("token") or "").strip()
-        if q_token:
-            return q_token
+        return auth_header[7:].strip() or None
     return None
 
 
 async def require_clerk_user(request: Request) -> dict[str, Any]:
     """FastAPI dependency enforcing an authenticated Clerk user session."""
-    token = extract_bearer_or_query_token(request)
+    token = extract_bearer_token(request)
     if not token:
         raise HTTPException(status_code=401, detail="Sign in to run tasks in Syntra.")
     try:
         return verify_clerk_token(token)
+    except AuthNotConfigured:
+        raise HTTPException(status_code=503, detail="Sign-in isn't set up on this deployment.") from None
+    except jwt.PyJWKClientConnectionError:
+        raise HTTPException(status_code=503, detail="The sign-in service can't be reached. Try again in a moment.") from None
     except Exception:
         raise HTTPException(status_code=401, detail="Invalid or expired session. Please sign in again.") from None

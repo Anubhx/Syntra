@@ -163,6 +163,9 @@ def build_results_report_html(run_state: dict[str, Any]) -> str:
     confidence_line = _plain_text(_confidence_sentence(verification))
     date_label = _esc(_human_date(run_state.get("updated_at") or run_state.get("created_at")))
 
+    note = _origin_note(run_state)
+    origin_html = f"<p><strong>{note}</strong></p>" if note else ""
+
     return f"""<!doctype html>
 <html lang="en">
   <head>
@@ -213,9 +216,11 @@ def build_results_report_html(run_state: dict[str, Any]) -> str:
   <body>
     <main>
       <h1>{question}</h1>
+      {origin_html}
       <p>{answer_text}</p>
       {items_html}
       {finding_items}
+      {_decisions_html(run_state)}
       <hr />
       <div class="meta-block">
         <p><strong>Confidence:</strong> {confidence_line}</p>
@@ -227,6 +232,34 @@ def build_results_report_html(run_state: dict[str, Any]) -> str:
     </main>
   </body>
 </html>"""
+
+
+DEMO_NOTE = "Demo: this is a fixed sample. No AI model was called and nothing was carried out."
+LIVE_NOTE = "Written by AI. Syntra has no access to outside systems, so nothing outside this report was changed."
+_SAID = {"approve": "Approved", "edit": "Approved with changes", "reject": "Rejected", "send_back": "Sent back"}
+
+
+def _origin_note(run_state: dict[str, Any]) -> str:
+    return {"demo": DEMO_NOTE, "live": LIVE_NOTE}.get(run_state.get("ai_mode") or "", "")
+
+
+def _decision_lines(run_state: dict[str, Any]) -> list[str]:
+    """One line per human decision, from the approval record."""
+    lines = []
+    for d in run_state.get("decisions") or []:
+        if d.get("decision") not in _SAID:
+            continue
+        who = d.get("decided_by_email") or d.get("decided_by", "")
+        if d.get("identity") != "verified_session":
+            who = f"{who} (identity not verified)"
+        action = d.get("edited_action") or (d.get("context") or {}).get("proposed_action", "")
+        lines.append(f"{_SAID[d['decision']]} by {who} at {str(d.get('decided_at', ''))[:16].replace('T', ' ')} UTC: {action}")
+    return lines
+
+
+def _decisions_html(run_state: dict[str, Any]) -> str:
+    items = "".join(f"<li>{_plain_text(line)}</li>" for line in _decision_lines(run_state))
+    return f"<p><strong>Approval record:</strong></p><ul>{items}</ul>" if items else ""
 
 
 def build_run_report_html(run_state: dict[str, Any]) -> str:
@@ -290,6 +323,9 @@ def build_run_report_html(run_state: dict[str, Any]) -> str:
         )
         revision_html = f'<section class="card"><h3>Revision History</h3><ul>{rev_items}</ul></section>'
 
+    note = _origin_note(run_state)
+    origin_html = f"<p><strong>{note}</strong></p>" if note else ""
+
     return f"""<!doctype html>
 <html lang="en">
   <head>
@@ -327,6 +363,8 @@ def build_run_report_html(run_state: dict[str, Any]) -> str:
         <tbody>{flow_rows}</tbody>
       </table>
     </section>
+    {origin_html}
+    {_decisions_html(run_state)}
     {revision_html}
     {''.join(msg_sections)}
   </body>
@@ -400,6 +438,7 @@ def render_results_pdf_bytes(run_state: dict[str, Any]) -> bytes:
     lines = [f"Goal: {scrub_secrets(str(run_state.get('goal', '')))}", f"Status: {run_state.get('status', '')}"]
     if summary:
         lines.append(f"Result: {scrub_secrets(str(summary))}")
+    lines += [_origin_note(run_state), *(scrub_secrets(line) for line in _decision_lines(run_state))]
     return _html_to_pdf_bytes(
         build_results_report_html(run_state),
         fallback_title="Syntra Results Report",
@@ -414,6 +453,8 @@ def render_run_pdf_bytes(run_state: dict[str, Any], *, report_type: str = "resul
             f"Run: {run_state.get('run_id', '')}",
             f"Goal: {scrub_secrets(str(run_state.get('goal', '')))}",
             f"Status: {run_state.get('status', '')}",
+            _origin_note(run_state),
+            *(scrub_secrets(line) for line in _decision_lines(run_state)),
         ]
         return _html_to_pdf_bytes(
             build_run_report_html(run_state),

@@ -1,0 +1,56 @@
+/* The app: ruled, quiet and quick to read. The only lit object on a screen is the one that needs a person. */
+
+/* ---- App: a ruled document, not a stack of cards ---- */
+.page { max-width: 1040px; }
+.page-narrow { max-width: 720px; }
+.run-head h1 { font-size: clamp(1.75rem, 1.1rem + 1.8vw, 2.75rem); line-height: 1.08; letter-spacing: -0.03em; text-wrap: balance; max-width: 24ch; }
+.page > .panel, .flow-editor > .panel { background: transparent; border: 0; border-top: 1px solid var(--border-default); border-radius: 0; padding: var(--space-5) 0 0; }
+.decision { border-radius: var(--radius-md); border-width: 1px; box-shadow: 0 0 0 1px rgb(185 167 124 / 0.12), 0 24px 80px -32px rgb(185 167 124 / 0.35); }
+@media (min-width: 1160px) {
+  .page > .panel { grid-template-columns: 200px minmax(0, 1fr); column-gap: var(--space-5); }
+  .page > .panel > * { grid-column: 2; }
+  .page > .panel > h2 { grid-column: 1; }
+}
+
+/* New run: the question is the page */
+.ask h1 { font-size: clamp(2.25rem, 1.4rem + 3vw, 3.75rem); line-height: 1.02; letter-spacing: -0.04em; }
+.waiting { border-left: 2px solid var(--hold-line); padding-left: var(--space-4); display: grid; gap: var(--space-2); }
+.waiting h2 { font-size: var(--text-md); color: var(--hold-ink); }
+.waiting a { display: block; padding: var(--space-2) 0; min-height: var(--control); color: var(--ink-primary); font-weight: 600; overflow-wrap: anywhere; }
+
+/* Motion: one entrance per screen, a small press on buttons */
+.shell > main > .page { animation: enter 320ms var(--ease) backwards; }
+@keyframes enter { from { opacity: 0; transform: translateY(10px); } }
+.btn:active:not(:disabled) { transform: translateY(1px); }
+
+/* Very large default text: let the bar wrap instead of pushing the page sideways */
+.topbar { flex-wrap: wrap; min-width: 0; }
+.shell > .topbar > * { min-width: 0; }
+/* ---- The decision outranks everything else on its screen ---- */
+.held .run-head h1 { font-size: clamp(1.375rem, 1.1rem + 0.8vw, 1.75rem); line-height: 1.2; max-width: 40ch; }
+.page .decision-action { font-size: clamp(1.25rem, 1.05rem + 0.8vw, 1.625rem); line-height: 1.3; }
+.shell:has(.decision, .ask) .sidebar > .btn-primary, body:has(.decision, .ask) .drawer > .btn-primary { background: var(--bg-surface); border-color: var(--border-strong); color: var(--ink-primary); }
+
+/* ---- Targets, focus and text sizing ---- */
+.check { min-height: 24px; }
+.check input { width: 18px; height: 18px; accent-color: var(--accent); }
+.claims li a { display: inline-block; min-height: 24px; justify-self: start; }
+html { scroll-padding-top: 72px; }
+code, pre, time, .source, .count { font-variant-numeric: slashed-zero tabular-nums; }
+@media (max-width: 600px) { .check, .claims li a { min-height: 44px; } }
+@media (forced-colors: active) {
+  .composer:focus-within { outline: 2px solid; }
+}
+/* Step pickers need room for their names on phones */
+@media (max-width: 600px) { .inline-form .field-row { flex: 1 1 100%; max-width: none; } }
+
+/* Two versions of a workflow, side by side in words */
+.versions { display: grid; gap: var(--space-1); margin: var(--space-2) 0 var(--space-3); overflow-wrap: anywhere; }
+
+.ask h1 em, .landing em { font-family: var(--font-serif); font-weight: 400; font-style: italic; letter-spacing: -0.02em; }
+.run-head h1, .ask h1, .page-head h1 { font-weight: 500; }
+.decision { background: var(--hold-surface, var(--bg-surface)); }
+.shell > .topbar { background: var(--bg-canvas); }
+.run-head-meta > span { font-size: var(--text-sm); }
+.shell > main > .notice { max-width: 1040px; }
+.shell > main > .notice + .page { padding-top: var(--space-3); }

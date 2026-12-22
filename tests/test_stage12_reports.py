@@ -102,6 +102,7 @@ def test_report_endpoint_defaults_to_results_pdf():
     runtime.state_store.create_run(
         run_state["goal"],
         run_id="run_s12_api",
+        user_id="user_test_reports",
         flow_definition=run_state["flow_definition"],
         writer="orchestrator",
     )

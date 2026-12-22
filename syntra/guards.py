@@ -36,6 +36,16 @@ class BudgetGuard:
         self.steps_used = 0
         self.tool_calls: dict[str, int] = {}
         self.reruns_by_node: dict[str, int] = {}
+        self._paused_at: float | None = None
+
+    def pause(self) -> None:
+        """Stop the clock while a person is deciding: their time is not the run's time."""
+        self._paused_at = self._clock()
+
+    def resume(self) -> None:
+        if self._paused_at is not None:
+            self._started_at += self._clock() - self._paused_at
+            self._paused_at = None
 
     def elapsed_s(self) -> float:
         return max(0.0, self._clock() - self._started_at)

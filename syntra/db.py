@@ -114,7 +114,83 @@ SCHEMA_STATEMENTS = (
     CREATE INDEX IF NOT EXISTS idx_syntra_hitl_run
     ON syntra_hitl_outcomes (run_id, decided_at DESC)
     """,
+    # Kept outside state_json so an older version of Syntra can still read every run (it refuses unknown keys).
+    "ALTER TABLE syntra_runs ADD COLUMN IF NOT EXISTS ai_mode TEXT",
+    "ALTER TABLE syntra_runs ADD COLUMN IF NOT EXISTS workflow_id TEXT",
+    """
+    CREATE TABLE IF NOT EXISTS syntra_flow_members (
+        session_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('editor', 'viewer')),
+        added_by TEXT NOT NULL,
+        added_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (session_id, user_id)
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_syntra_flow_members_user
+    ON syntra_flow_members (user_id)
+    """,
+    # Approval records are written once. Changing or removing one is refused by the database itself.
+    """
+    DO $$
+    BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'syntra_outcomes_append_only') THEN
+            CREATE OR REPLACE FUNCTION syntra_refuse_outcome_change() RETURNS trigger AS $fn$
+            BEGIN
+                RAISE EXCEPTION 'Approval records are append-only.';
+            END
+            $fn$ LANGUAGE plpgsql;
+            CREATE TRIGGER syntra_outcomes_append_only
+                BEFORE UPDATE OR DELETE ON syntra_hitl_outcomes
+                FOR EACH ROW EXECUTE FUNCTION syntra_refuse_outcome_change();
+            CREATE TRIGGER syntra_outcomes_no_truncate
+                BEFORE TRUNCATE ON syntra_hitl_outcomes
+                FOR EACH STATEMENT EXECUTE FUNCTION syntra_refuse_outcome_change();
+        END IF;
+    END
+    $$
+    """,
 )
+
+RUN_META = ("ai_mode", "workflow_id")
+_RUN_COLUMNS = "state_json, ai_mode, workflow_id"
+_SCHEMA_LOCK = 7_308_126  # one instance migrates at a time
+
+
+def _run_from_row(row: dict[str, Any]) -> dict[str, Any]:
+    return {**row["state_json"], **{k: row[k] for k in RUN_META}}
+
+
+def _insert_outcome(cur: psycopg.Cursor[dict[str, Any]], outcome: dict[str, Any], *, on_conflict: str = "") -> None:
+    ctx = outcome.get("context") or {}
+    cur.execute(
+        f"""
+        INSERT INTO syntra_hitl_outcomes (
+            gate_id, run_id, decision, decided_by, risk_level,
+            proposed_action, edited_action, feedback, notes,
+            outcome_json, decided_at
+        ) VALUES (
+            %(gate_id)s, %(run_id)s, %(decision)s, %(decided_by)s, %(risk_level)s,
+            %(proposed_action)s, %(edited_action)s, %(feedback)s, %(notes)s,
+            %(outcome_json)s, %(decided_at)s
+        )
+        {on_conflict}
+        """,
+        {
+            "gate_id": outcome["gate_id"],
+            "run_id": outcome["run_id"],
+            "decision": outcome["decision"],
+            "decided_by": outcome["decided_by"],
+            "risk_level": ctx.get("risk_level", "medium"),
+            "proposed_action": ctx.get("proposed_action", ""),
+            "edited_action": outcome.get("edited_action"),
+            "feedback": outcome.get("feedback", ""),
+            "notes": outcome.get("notes", ""),
+            "outcome_json": Jsonb(outcome),
+            "decided_at": outcome["decided_at"],
+        },
+    )
 
 
 class NeonDatabase:
@@ -155,24 +231,11 @@ class NeonDatabase:
 
     def init_schema(self) -> None:
         """Apply schema DDL using the direct (unpooled) connection when configured."""
-        if self._migration_dsn != self._dsn:
-            with psycopg.connect(
-                self._migration_dsn,
-                autocommit=True,
-                row_factory=dict_row,
-                connect_timeout=10,
-            ) as conn:
-                with conn.cursor() as cur:
-                    for stmt in SCHEMA_STATEMENTS:
-                        cur.execute(stmt)
-            return
-
-        def _op(conn: psycopg.Connection[dict[str, Any]]) -> None:
+        with psycopg.connect(self._migration_dsn, row_factory=dict_row, connect_timeout=10) as conn:
             with conn.cursor() as cur:
+                cur.execute("SELECT pg_advisory_xact_lock(%s)", (_SCHEMA_LOCK,))
                 for stmt in SCHEMA_STATEMENTS:
                     cur.execute(stmt)
-
-        self._execute(_op)
 
     def upsert_run(self, state_dict: dict[str, Any]) -> None:
         def _op(conn: psycopg.Connection[dict[str, Any]]) -> None:
@@ -182,11 +245,11 @@ class NeonDatabase:
                     INSERT INTO syntra_runs (
                         run_id, user_id, goal, status, active_agent,
                         risk_level, steps_taken, grounded, stop_reason,
-                        state_json, created_at, updated_at
+                        state_json, ai_mode, workflow_id, created_at, updated_at
                     ) VALUES (
                         %(run_id)s, %(user_id)s, %(goal)s, %(status)s, %(active_agent)s,
                         %(risk_level)s, %(steps_taken)s, %(grounded)s, %(stop_reason)s,
-                        %(state_json)s, %(created_at)s, %(updated_at)s
+                        %(state_json)s, %(ai_mode)s, %(workflow_id)s, %(created_at)s, %(updated_at)s
                     )
                     ON CONFLICT (run_id) DO UPDATE SET
                         user_id = COALESCE(EXCLUDED.user_id, syntra_runs.user_id),
@@ -198,6 +261,8 @@ class NeonDatabase:
                         grounded = EXCLUDED.grounded,
                         stop_reason = EXCLUDED.stop_reason,
                         state_json = EXCLUDED.state_json,
+                        ai_mode = COALESCE(EXCLUDED.ai_mode, syntra_runs.ai_mode),
+                        workflow_id = COALESCE(EXCLUDED.workflow_id, syntra_runs.workflow_id),
                         updated_at = EXCLUDED.updated_at
                     """,
                     {
@@ -210,7 +275,9 @@ class NeonDatabase:
                         "steps_taken": int(state_dict.get("steps_taken", 0)),
                         "grounded": bool(state_dict.get("grounded", True)),
                         "stop_reason": state_dict.get("stop_reason"),
-                        "state_json": Jsonb(state_dict),
+                        "state_json": Jsonb({k: v for k, v in state_dict.items() if k not in RUN_META}),
+                        "ai_mode": state_dict.get("ai_mode"),
+                        "workflow_id": state_dict.get("workflow_id"),
                         "created_at": state_dict["created_at"],
                         "updated_at": state_dict["updated_at"],
                     },
@@ -218,15 +285,47 @@ class NeonDatabase:
 
         self._execute(_op)
 
+    def claim_gate(
+        self, run_id: str, gate_id: str, outcome: dict[str, Any] | None = None
+    ) -> dict[str, Any] | None:
+        """Flip a run from awaiting_hitl to running; returns None if another caller got there first.
+
+        The approval record is written in the same transaction, so a gate is never decided without one.
+        """
+
+        def _op(conn: psycopg.Connection[dict[str, Any]]) -> dict[str, Any] | None:
+            with conn.transaction(), conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    UPDATE syntra_runs
+                    SET status = 'running',
+                        state_json = state_json || '{{"status": "running", "pending_gate": null}}'::jsonb,
+                        updated_at = NOW()
+                    WHERE run_id = %s
+                      AND status = 'awaiting_hitl'
+                      AND state_json->'pending_gate'->>'gate_id' = %s
+                    RETURNING {_RUN_COLUMNS}
+                    """,
+                    (run_id, gate_id),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    return None
+                if outcome is not None:
+                    _insert_outcome(cur, outcome)
+                return _run_from_row(row)
+
+        return self._execute(_op)
+
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         def _op(conn: psycopg.Connection[dict[str, Any]]) -> dict[str, Any] | None:
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT state_json FROM syntra_runs WHERE run_id = %s",
+                    f"SELECT {_RUN_COLUMNS} FROM syntra_runs WHERE run_id = %s",
                     (run_id,),
                 )
                 row = cur.fetchone()
-                return row["state_json"] if row else None
+                return _run_from_row(row) if row else None
 
         return self._execute(_op)
 
@@ -235,24 +334,25 @@ class NeonDatabase:
             with conn.cursor() as cur:
                 if user_id is not None:
                     cur.execute(
-                        """
-                        SELECT state_json FROM syntra_runs
+                        f"""
+                        SELECT {_RUN_COLUMNS} FROM syntra_runs
                         WHERE user_id = %s
-                        ORDER BY created_at ASC
+                        ORDER BY created_at DESC
                         LIMIT %s
                         """,
                         (user_id, limit),
                     )
                 else:
                     cur.execute(
-                        """
-                        SELECT state_json FROM syntra_runs
-                        ORDER BY created_at ASC
+                        f"""
+                        SELECT {_RUN_COLUMNS} FROM syntra_runs
+                        ORDER BY created_at DESC
                         LIMIT %s
                         """,
                         (limit,),
                     )
-                return [row["state_json"] for row in cur.fetchall()]
+                # Newest `limit` rows, returned oldest first.
+                return [_run_from_row(row) for row in cur.fetchall()][::-1]
 
         return self._execute(_op)
 
@@ -307,22 +407,32 @@ class NeonDatabase:
 
         return self._execute(_op)
 
-    def upsert_flow(self, session_id: str, flow_dict: dict[str, Any]) -> None:
-        def _op(conn: psycopg.Connection[dict[str, Any]]) -> None:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    INSERT INTO syntra_flows (session_id, version, definition, updated_at)
-                    VALUES (%s, %s, %s, NOW())
-                    ON CONFLICT (session_id) DO UPDATE SET
-                        version = EXCLUDED.version,
-                        definition = EXCLUDED.definition,
-                        updated_at = NOW()
-                    """,
-                    (session_id, int(flow_dict.get("version", 1)), Jsonb(flow_dict)),
-                )
+    def save_flow(self, session_id: str, flow_dict: dict[str, Any], *, base_version: int | None) -> bool:
+        """Write only if the stored version is still `base_version` (None: not stored yet)."""
 
-        self._execute(_op)
+        def _op(conn: psycopg.Connection[dict[str, Any]]) -> bool:
+            with conn.cursor() as cur:
+                if base_version is None:
+                    cur.execute(
+                        """
+                        INSERT INTO syntra_flows (session_id, version, definition, updated_at)
+                        VALUES (%s, %s, %s, NOW())
+                        ON CONFLICT (session_id) DO NOTHING
+                        """,
+                        (session_id, flow_dict["version"], Jsonb(flow_dict)),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        UPDATE syntra_flows
+                        SET version = %s, definition = %s, updated_at = NOW()
+                        WHERE session_id = %s AND version = %s
+                        """,
+                        (flow_dict["version"], Jsonb(flow_dict), session_id, base_version),
+                    )
+                return cur.rowcount == 1
+
+        return self._execute(_op)
 
     def get_flow(self, session_id: str) -> dict[str, Any] | None:
         def _op(conn: psycopg.Connection[dict[str, Any]]) -> dict[str, Any] | None:
@@ -337,37 +447,9 @@ class NeonDatabase:
         return self._execute(_op)
 
     def insert_hitl_outcome(self, outcome_dict: dict[str, Any]) -> None:
-        ctx = outcome_dict.get("context") or {}
-
         def _op(conn: psycopg.Connection[dict[str, Any]]) -> None:
             with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    INSERT INTO syntra_hitl_outcomes (
-                        gate_id, run_id, decision, decided_by, risk_level,
-                        proposed_action, edited_action, feedback, notes,
-                        outcome_json, decided_at
-                    ) VALUES (
-                        %(gate_id)s, %(run_id)s, %(decision)s, %(decided_by)s, %(risk_level)s,
-                        %(proposed_action)s, %(edited_action)s, %(feedback)s, %(notes)s,
-                        %(outcome_json)s, %(decided_at)s
-                    )
-                    ON CONFLICT (gate_id) DO NOTHING
-                    """,
-                    {
-                        "gate_id": outcome_dict["gate_id"],
-                        "run_id": outcome_dict["run_id"],
-                        "decision": outcome_dict["decision"],
-                        "decided_by": outcome_dict["decided_by"],
-                        "risk_level": ctx.get("risk_level", "medium"),
-                        "proposed_action": ctx.get("proposed_action", ""),
-                        "edited_action": outcome_dict.get("edited_action"),
-                        "feedback": outcome_dict.get("feedback", ""),
-                        "notes": outcome_dict.get("notes", ""),
-                        "outcome_json": Jsonb(outcome_dict),
-                        "decided_at": outcome_dict["decided_at"],
-                    },
-                )
+                _insert_outcome(cur, outcome_dict, on_conflict="ON CONFLICT (gate_id) DO NOTHING")
 
         self._execute(_op)
 
@@ -385,3 +467,46 @@ class NeonDatabase:
                 return [row["outcome_json"] for row in cur.fetchall()]
 
         return self._execute(_op)
+
+    def list_flow_members(self, session_id: str) -> list[dict[str, Any]]:
+        def _op(conn: psycopg.Connection[dict[str, Any]]) -> list[dict[str, Any]]:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT user_id, role FROM syntra_flow_members WHERE session_id = %s ORDER BY added_at, user_id",
+                    (session_id,),
+                )
+                return list(cur.fetchall())
+
+        return self._execute(_op)
+
+    def list_shared_flows(self, user_id: str) -> list[dict[str, Any]]:
+        def _op(conn: psycopg.Connection[dict[str, Any]]) -> list[dict[str, Any]]:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT session_id, role FROM syntra_flow_members WHERE user_id = %s ORDER BY added_at, session_id",
+                    (user_id,),
+                )
+                return list(cur.fetchall())
+
+        return self._execute(_op)
+
+    def set_flow_member(self, session_id: str, user_id: str, role: str | None, *, by: str) -> None:
+        """Add or change a member; role None removes them."""
+
+        def _op(conn: psycopg.Connection[dict[str, Any]]) -> None:
+            with conn.cursor() as cur:
+                if role is None:
+                    cur.execute(
+                        "DELETE FROM syntra_flow_members WHERE session_id = %s AND user_id = %s", (session_id, user_id)
+                    )
+                else:
+                    cur.execute(
+                        """
+                        INSERT INTO syntra_flow_members (session_id, user_id, role, added_by)
+                        VALUES (%s, %s, %s, %s)
+                        ON CONFLICT (session_id, user_id) DO UPDATE SET role = EXCLUDED.role, added_by = EXCLUDED.added_by
+                        """,
+                        (session_id, user_id, role, by),
+                    )
+
+        self._execute(_op)
