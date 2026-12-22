@@ -64,7 +64,7 @@ export function RunPage({ api, runId, userId, onChanged, onReuse }: Props) {
         <div className="page page-narrow">
           <h1 tabIndex={-1}>Run not found</h1>
           <p className="lead">It may have been removed, or it belongs to another account.</p>
-          <p><a className="btn btn-primary" href="#/">Start a new run</a></p>
+          <p><a className="btn btn-primary" href="#/new">Start a new run</a></p>
         </div>
       );
     }
