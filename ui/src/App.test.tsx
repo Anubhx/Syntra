@@ -52,7 +52,7 @@ function mockServer(routes: Record<string, unknown>, failures: Record<string, [n
 beforeEach(() => {
   clerk.isSignedIn = true;
   clerk.openSignIn.mockClear();
-  window.location.hash = "";
+  window.location.hash = "#/new";
   sessionStorage.clear();
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -67,6 +67,46 @@ describe("signed out", () => {
     expect(clerk.openSignIn).toHaveBeenCalledTimes(1);
     expect(sessionStorage.getItem("syntra:pending-goal")).toBe("Check the cluster");
     expect(calls.some((c) => c.url === "/api/runs")).toBe(false);
+  });
+});
+
+describe("front door", () => {
+  const headline = () => screen.findByRole("heading", { level: 1, name: /Let intelligence flow/ });
+
+  it("shows the marketing page to signed-in people, with a way into the app", async () => {
+    window.location.hash = "";
+    mockServer({});
+    render(<App />);
+    await headline();
+    expect(screen.queryByRole("button", { name: "Create account" })).not.toBeInTheDocument();
+    expect(screen.queryByText("New here?")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("link", { name: "Open Syntra" }));
+    expect(await screen.findByRole("heading", { name: "What needs doing?" })).toBeInTheDocument();
+    expect(document.title).toBe("New run · Syntra");
+  });
+
+  it("goes into the app after signing in, but only then", async () => {
+    window.location.hash = "";
+    clerk.isSignedIn = false;
+    mockServer({});
+    const { rerender } = render(<App />);
+    await headline();
+    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    clerk.isSignedIn = true;
+    rerender(<App />);
+    expect(await screen.findByRole("heading", { name: "What needs doing?" })).toBeInTheDocument();
+    expect(sessionStorage.length).toBe(0);
+  });
+
+  it("starts a goal typed on the marketing page, and keeps it if that fails", async () => {
+    window.location.hash = "";
+    mockServer({}, { "POST /api/runs": [429, "Too many runs."] });
+    render(<App />);
+    await userEvent.type(await screen.findByLabelText("What should the agents do?"), "Compare options");
+    await userEvent.click(screen.getByRole("button", { name: /Start run/ }));
+    expect(await screen.findByText("Too many runs.")).toBeInTheDocument();
+    expect(window.location.hash).toBe("#/new");
+    expect(screen.getByLabelText("What should the agents do?")).toHaveValue("Compare options");
   });
 });
 
@@ -122,7 +162,7 @@ describe("recovery", () => {
     mockServer({ "GET /api/flow?workflow_id=user%3Auser_1": { version: 4, edges: [], nodes: [{ id: "planner", agent_type: "planner", position: { x: 0, y: 0 } }] } });
     render(<App />);
     await userEvent.click(await screen.findByRole("button", { name: "Remove Plan" }));
-    window.location.hash = "#/";
+    window.location.hash = "#/new";
     await screen.findByRole("button", { name: /Start run/ });
     window.location.hash = "#/workflow";
     await userEvent.click(await screen.findByRole("button", { name: "Discard changes" }));

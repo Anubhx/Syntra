@@ -13,6 +13,7 @@ import { RunPage } from "./pages/RunPage";
 
 const WorkflowPage = lazy(() => import("./pages/WorkflowPage"));
 const GOAL_KEY = "syntra:pending-goal";
+const ENTER_KEY = "syntra:signing-in";
 
 function HealthNotice() {
   const { data } = usePoll("health", getHealth, () => 20_000);
@@ -75,24 +76,36 @@ export default function App() {
     [api, reloadRuns]
   );
 
-  // A goal typed while signed out runs once sign-in completes (survives a redirect).
+  /** Start from the marketing page: move into the app first, so progress and errors show there. */
+  const enterWith = useCallback((goal: string) => {
+    setPrefill(goal);
+    go("#/new");
+    start(goal);
+  }, [start]);
+
+  // Signing in leads into the app, and a goal typed before that starts running. Both survive a redirect.
   useEffect(() => {
     if (!isSignedIn) return;
     const goal = sessionStorage.getItem(GOAL_KEY);
-    if (!goal) return;
+    const entering = sessionStorage.getItem(ENTER_KEY);
     sessionStorage.removeItem(GOAL_KEY);
-    start(goal);
-  }, [isSignedIn, start]);
+    sessionStorage.removeItem(ENTER_KEY);
+    if (goal) enterWith(goal);
+    else if (entering) go("#/new");
+  }, [isSignedIn, enterWith]);
+
+  const signIn = () => { sessionStorage.setItem(ENTER_KEY, "1"); openSignIn(); };
+  const signUp = () => { sessionStorage.setItem(ENTER_KEY, "1"); openSignUp(); };
 
   const path = route.page === "run" ? `run:${route.runId}` : route.page;
   const lastPath = useRef(path);
   useEffect(() => {
-    document.title = !isSignedIn
+    document.title = !isSignedIn || route.page === "home"
       ? "Syntra · Intelligence in motion. Humans in control."
-      : { home: "New run · Syntra", workflow: "Workflow · Syntra", run: "Run · Syntra" }[route.page];
+      : { new: "New run · Syntra", workflow: "Workflow · Syntra", run: "Run · Syntra" }[route.page];
     if (lastPath.current === path) return;
     lastPath.current = path;
-    if (route.page !== "home") setPrefill("");
+    if (route.page !== "new") setPrefill("");
     setMenuOpen(false);
     document.documentElement.scrollTop = 0;
     // After the drawer has handed focus back, move it to the new screen.
@@ -102,14 +115,14 @@ export default function App() {
 
   const reuse = useCallback((goal: string) => {
     setPrefill(goal);
-    go("#/");
+    go("#/new");
   }, []);
 
   if (!isLoaded) {
     return <div className="boot"><Skeleton lines={3} label="Loading Syntra" /></div>;
   }
 
-  if (!isSignedIn) {
+  if (!isSignedIn || route.page === "home") {
     return (
       <div className="public">
         <button type="button" className="skip btn" onClick={() => document.getElementById("main")?.focus()}>Skip to content</button>
@@ -121,18 +134,28 @@ export default function App() {
             ))}
           </nav>
           <div>
-            <Button variant="quiet" onClick={() => openSignIn()}>Sign in</Button>
-            <Button onClick={() => openSignUp()}>Create account</Button>
+            {isSignedIn ? (
+              <>
+                <a className="btn" href="#/new">Open Syntra</a>
+                <UserButton />
+              </>
+            ) : (
+              <>
+                <Button variant="quiet" onClick={signIn}>Sign in</Button>
+                <Button onClick={signUp}>Create account</Button>
+              </>
+            )}
           </div>
         </header>
         <main id="main" tabIndex={-1}>
           <HealthNotice />
           <Landing
-            onSignUp={() => openSignUp()}
+            signedIn={Boolean(isSignedIn)}
+            onStart={isSignedIn ? () => go("#/new") : signUp}
             initialGoal={sessionStorage.getItem(GOAL_KEY) ?? ""}
-            onSubmit={(goal) => {
+            onSubmit={isSignedIn ? enterWith : (goal) => {
               sessionStorage.setItem(GOAL_KEY, goal);
-              openSignIn();
+              signIn();
             }}
           />
         </main>
@@ -143,7 +166,7 @@ export default function App() {
   const selected = route.page === "run" ? route.runId : undefined;
   const sidebar = (
     <>
-      <a className="btn btn-primary" href="#/"><Icon name="plus" size={14} /> New run</a>
+      <a className="btn btn-primary" href="#/new"><Icon name="plus" size={14} /> New run</a>
       <div className="sidebar-runs">
         <RunList runs={runs.data} loading={runs.loading} selected={selected} />
       </div>
@@ -185,7 +208,7 @@ export default function App() {
         <HealthNotice />
         <ModeNotice mode={mode.data} />
         {route.page === "run" && <RunPage key={route.runId} api={api} runId={route.runId} userId={userId} onChanged={reloadRuns} onReuse={reuse} />}
-        {route.page === "home" && <NewRun busy={starting} error={startError} initialGoal={prefill} onSubmit={start} workflows={workflows.data ?? []} waiting={runs.data?.filter((r) => r.status === "awaiting_hitl") ?? []} />}
+        {route.page === "new" && <NewRun busy={starting} error={startError} initialGoal={prefill} onSubmit={start} workflows={workflows.data ?? []} waiting={runs.data?.filter((r) => r.status === "awaiting_hitl") ?? []} />}
         {route.page === "workflow" && (
           <Suspense fallback={<div className="page"><Skeleton label="Loading workflow" /></div>}>
             <WorkflowPage api={api} userId={userId ?? ""} onAccessChanged={workflows.reload} />

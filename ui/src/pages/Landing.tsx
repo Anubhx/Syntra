@@ -168,9 +168,9 @@ function Transparency() {
   );
 }
 
-interface Props { onSubmit: (goal: string) => void; initialGoal?: string; onSignUp: () => void }
+interface Props { onSubmit: (goal: string) => void; initialGoal?: string; signedIn: boolean; onStart: () => void }
 
-export function Landing({ onSubmit, initialGoal, onSignUp }: Props) {
+export function Landing({ onSubmit, initialGoal, signedIn, onStart }: Props) {
   const [paused, setPaused] = useState(false);
   const [stage, setStage] = useState("");
   const follow = useCallback((s: string) => setStage(s), []);
@@ -185,7 +185,7 @@ export function Landing({ onSubmit, initialGoal, onSignUp }: Props) {
             <h1 id="hero-title"><span>Let intelligence flow.</span> <span>Keep control <em>human.</em></span></h1>
             <p className="intro">Four specialised agents plan, research and review your goals. Every consequential action pauses for your approval.</p>
             <div className="hero-actions">
-              <Button variant="primary" onClick={onSignUp}>Start building</Button>
+              <Button variant="primary" onClick={onStart}>Start building</Button>
               <Button variant="quiet" onClick={() => jumpTo("how")}>See how it works</Button>
             </div>
             <button type="button" className="motion-toggle" aria-pressed={paused} onClick={() => setPaused(!paused)}>
@@ -221,8 +221,8 @@ export function Landing({ onSubmit, initialGoal, onSignUp }: Props) {
         <Ambient paused={paused} focus={[0, -0.1]} />
         <div className="wide">
           <h2 id="start-title">Intelligence in motion.<br />Humans in <em>control.</em></h2>
-          <Composer signedIn={false} examples={false} busy={false} error={null} initialGoal={initialGoal} onSubmit={onSubmit} />
-          <p className="finale-or">New here? <button type="button" className="link-button" onClick={onSignUp}>Create an account</button></p>
+          <Composer signedIn={signedIn} examples={false} busy={false} error={null} initialGoal={initialGoal} onSubmit={onSubmit} />
+          {!signedIn && <p className="finale-or">New here? <button type="button" className="link-button" onClick={onStart}>Create an account</button></p>}
         </div>
       </section>
     </div>

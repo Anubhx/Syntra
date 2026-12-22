@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 
-export type Route = { page: "home" } | { page: "workflow" } | { page: "run"; runId: string };
+/** "home" is the marketing page, for everyone. The app itself starts at "new". */
+export type Route = { page: "home" } | { page: "new" } | { page: "workflow" } | { page: "run"; runId: string };
 
 export function parseRoute(hash: string): Route {
   const run = hash.match(/^#\/runs\/([\w-]+)$/);
   if (run) return { page: "run", runId: run[1] };
-  return hash === "#/workflow" ? { page: "workflow" } : { page: "home" };
+  if (hash === "#/workflow") return { page: "workflow" };
+  return { page: hash === "#/new" ? "new" : "home" };
 }
 
 export const go = (path: string) => {
