@@ -71,7 +71,7 @@ export default function App() {
   const lastPath = useRef(path);
   useEffect(() => {
     document.title = !isSignedIn
-      ? "Syntra · AI agents do the work, humans make the decisions"
+      ? "Syntra · Intelligence in motion. Humans in control."
       : { home: "New run · Syntra", workflow: "Workflow · Syntra", run: "Run · Syntra" }[route.page];
     if (lastPath.current === path) return;
     lastPath.current = path;
@@ -98,6 +98,11 @@ export default function App() {
         <button type="button" className="skip btn" onClick={() => document.getElementById("main")?.focus()}>Skip to content</button>
         <header className="topbar">
           <Logo />
+          <nav aria-label="On this page">
+            {[["how", "How it works"], ["control", "Human control"], ["transparency", "Transparency"]].map(([id, text]) => (
+              <a key={id} href={`#${id}`}>{text}</a>
+            ))}
+          </nav>
           <div>
             <Button variant="quiet" onClick={() => openSignIn()}>Sign in</Button>
             <Button onClick={() => openSignUp()}>Create account</Button>
@@ -107,7 +112,6 @@ export default function App() {
           <HealthNotice />
           <Landing
             onSignUp={() => openSignUp()}
-            onSignIn={() => openSignIn()}
             initialGoal={sessionStorage.getItem(GOAL_KEY) ?? ""}
             onSubmit={(goal) => {
               sessionStorage.setItem(GOAL_KEY, goal);

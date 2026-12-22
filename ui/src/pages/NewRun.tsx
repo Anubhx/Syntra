@@ -8,7 +8,7 @@ export function NewRun({ waiting, ...composer }: Props) {
   const newest = [...waiting].reverse().slice(0, 3);
   return (
     <div className="page page-narrow ask">
-      <h1 tabIndex={-1}>What needs doing?</h1>
+      <h1 tabIndex={-1}>What needs <em>doing?</em></h1>
       <p className="lead">Say what you want done. You'll be asked before anything risky happens.</p>
       {newest.length > 0 && (
         <section className="waiting" aria-labelledby="waiting-title">

@@ -1,75 +1,59 @@
-# Syntra design system: "the signature line"
+# Syntra design system: "the living workflow"
 
-One line carries the work and stops, in amber, where a person must decide.
-Tokens live in `src/tokens.css`; layout and components in `src/styles/app.css`; art direction in `src/styles/art.css`, the signed-out page in `src/styles/landing.css`.
+Intelligence in motion. Humans in control. One luminous line carries the work and stops, in amber, where a person decides.
+The signed-out page can be atmospheric. The app uses the same line and tokens but stays quiet and quick to read.
 
-## Colour
+| File | Holds |
+|---|---|
+| `src/tokens.css` | Tokens. A light set for print (the PDF reports read this file), and the dark set in `@media screen` |
+| `src/styles/app.css`, `art.css` | App components and layout |
+| `src/styles/flow.css` | The living line: strands, run progress, workflow canvas |
+| `src/styles/landing.css` | The signed-out page |
+
+## Colour (screen)
 
 | Token | Value | Use |
 |---|---|---|
-| `--bg-canvas` / `--bg-surface` / `--bg-subtle` / `--bg-hover` | #eef1f4 / #ffffff / #f5f7f9 / #e8ecf2 | Page, fields and decision, sidebar, hover |
-| `--ink-primary` / `-secondary` / `-muted` | #131a26 / #424c5e / #5a6577 | Text; `--ink-primary` also fills dark bands |
-| `--border-subtle` / `-default` / `-strong` | #e0e4ea / #cdd3dc / #7e899b | Row rules, section rules, control borders |
-| `--accent` / `-hover` / `-soft` | #2a45c4 / #21379f / #e8ecfc | Primary action, links, focus, selection |
-| `--hold-ink` / `-bg` / `-line` | #714000 / #fff3d6 / #c27c00 | Only for "waiting on a person" (and incomplete) |
-| `--ok-ink` / `-bg`, `--bad-ink` / `-bg` | #0d6340 / #e3f4ec, #9c231b / #fcebe9 | Success, failure |
+| `--bg-canvas` / `-subtle` / `-surface` / `-hover` | #090b0c / #111516 / #171c1d / #1f2627 | Page, sidebar and nodes, fields and dialogs, hover |
+| `--border-subtle` / `-default` / `-strong` | #1f2627 / #293031 / #6c7772 | Row rules, section rules, control borders (3:1) |
+| `--ink-primary` / `-secondary` / `-muted` | #eaece6 / #a1aaa5 / #8b958f | Text |
+| `--accent` | #d6e0d0 | Travelled line, primary button, focus. Dark text on it |
+| `--hold-line` / `-ink` / `-bg` / `-surface` | #b9a77c / #d8c8a2 / #221e16 / #181712 | Only where something waits for a person (and incomplete runs) |
+| `--ok-*`, `--bad-*` | muted green, muted red | Outcomes, always with an icon and a word |
 
-Status is always icon plus word, never colour alone. No gradients or glass. Text on dark bands is #fff or #c9d1e0.
-The PDF report scripts read these variable names, so do not rename them.
+Do not rename tokens: the reports depend on them. Keep the print set light.
 
-## Typography
+## Type
 
-- UI and display: Schibsted Grotesk 400/600/700. IDs and times: IBM Plex Mono, slashed zeros.
-- Steps: `--text-xs` .75, `-sm` .875, `-md` 1, `-lg` 1.25, `-xl` 1.75rem. Display sizes use `clamp()`.
-- Landing headline: up to 3.25rem, one sentence per line. On phones `max(1.375rem, (100vw - 2rem) / 13.4)`, so it still grows with the reader's text size.
-- On a held run the heading is deliberately smaller than usual so the decision leads.
+Geist for everything, Geist Mono for times and IDs. One italic word in Newsreader per display heading, for emphasis.
+Landing headline up to 4.25rem at weight 500. On a held run the heading is smaller so the decision leads.
 
-## Spacing, borders, radius
+## The living line
 
-- Spacing: 4, 8, 12, 16, 24, 32, 48, 64 (`--space-1` to `--space-8`).
-- Radius: 4px controls (`--radius-sm`), 6px containers (`--radius-md`).
-- Sections are separated by a 2px ink rule, rows by 1px hairlines. No section cards.
-- A box means "act here or type here": the decision (2px amber, offset amber shadow), fields, dialogs, alerts.
-- Control height 36px, 44px at phone width.
-
-## Signature line (`components/GateRail.tsx`)
-
-- Steps follow the saved flow in execution order.
-- States: Done (filled), Working (accent spinner), Waiting (hollow dot), Stopped here (red cross), Not run (ended runs).
-- Held: an amber bar breaks the line after the gated step, labelled "Held for you".
-- `preview` (workflow editor): no states; the bar reads "Stops here" after the first fixed checkpoint.
-- Horizontal at every width; stacks only when its container is under 17rem (very large text).
-
-## Signed-out line (`components/SignatureLine.tsx`)
-
-The landing page shows the gate as a station of its own: Plan, Research, Review, **Human approval**, Execute.
-
-- One track. Solid and ink once travelled, dashed until then; it draws in once, step by step.
-- The approval station is the only large node: 56px amber square, pausing pulse three times, then still.
-- In the hero it drops into the sample product window, which is aligned under it (70% across).
-- Phases: held, working (after a send back), done, rejected (red).
-- Below 600px the track turns upright.
-- Page order: hero with working sample, four agents (stepped), risk gate, lifecycle, record, sign up.
-
-## Component states
-
-- Button: primary, secondary, danger, quiet; hover, focus, pressed (1px), busy (spinner, `aria-busy`), disabled.
-- One primary action per screen. The sidebar "New run" steps down to secondary while a decision or the New run form is on screen.
-- Forms: errors appear beside the field, are tied to it (`aria-invalid`, description) and take focus. Escape cancels a decision form and returns focus.
-- Data views: loading skeleton, empty, error with recovery, not found.
-- Dialogs and drawer: focus is trapped and returns to the opener.
+- `Strands` draws curves between elements marked `data-port`. It measures positions, so any layout works.
+- States: idle (dim), lit (sage, draws in over 1.3s), held (amber). A soft current moves along it, and stops while a run is held.
+- `GateRail` is the same line for run progress; `FlowEdge` in `WorkflowPage` for the editor canvas.
+- `LivingWorkflow` is the landing sample: it runs to the approval point by itself and then really waits.
 
 ## Motion
 
-- One entrance per screen (260ms), line draws in (420ms), gate bar drops (320ms), press feedback. Easing `--ease`.
-- The landing page draws its line and lists sample activity once on load; scrolling is never hijacked.
-- `prefers-reduced-motion` removes all animation and transitions.
+- Slow and few: line drawing, node activation, one entrance per screen, ambient light (`Ambient`, WebGL).
+- Ambient draws at half resolution and about 30 frames a second, only while visible. Without WebGL a static glow remains.
+- "Pause motion" on the landing page stops all of it. `prefers-reduced-motion` opens the sample at the approval point, still.
+
+## Layout and components
+
+- Spacing 4 to 64px (`--space-1` to `-8`). Radius 4 and 6px in the app, 14 and 18px for workflow nodes.
+- App sections are separated by hairlines, not cards. The approval card is the only lit object on a screen.
+- One primary button per screen; the sidebar "New run" steps down while a decision or the New run form is showing.
+- Errors sit by their field and take focus. Escape cancels a decision form. Dialogs return focus to their opener.
+- Saving a workflow someone else changed shows both versions and asks; it never overwrites silently.
 
 ## Breakpoints
 
 | Width | Change |
 |---|---|
-| ≥1160px | Run sections put the heading in a left column |
-| ≤860px | Sidebar becomes a drawer; landing columns stack |
-| ≤600px | 44px controls, restacked tables, workflow canvas hidden (the line and lists remain) |
-| ≤360px | Tighter gutters and labels |
+| 1100px | Hero stacks: message, then workflow |
+| 860px | App sidebar becomes a drawer; page links hide |
+| 600px | One column, 44px controls, workflow canvas replaced by the line and lists |
+| 360px | Tighter gutters |

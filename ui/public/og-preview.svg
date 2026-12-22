@@ -1,15 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" font-family="'Schibsted Grotesk', system-ui, sans-serif">
-  <rect width="1200" height="630" fill="#eef1f4"/>
-  <g fill="#131a26" font-weight="700" font-size="72" letter-spacing="-3">
-    <text x="80" y="190">AI agents do the work.</text>
-    <text x="80" y="290">Humans make the decisions.</text>
-  </g>
-  <path d="M110 450H720M940 450H1090" stroke="#131a26" stroke-width="4"/>
-  <g fill="#131a26"><circle cx="110" cy="450" r="26"/><circle cx="415" cy="450" r="26"/><circle cx="720" cy="450" r="26"/></g>
-  <rect x="873" y="396" width="14" height="108" rx="4" fill="#c27c00"/>
-  <circle cx="1090" cy="450" r="24" fill="#eef1f4" stroke="#7e899b" stroke-width="4"/>
-  <g font-size="28" font-weight="600" fill="#131a26" text-anchor="middle">
-    <text x="110" y="530">Plan</text><text x="415" y="530">Research</text><text x="720" y="530">Review</text><text x="1090" y="530">Execute</text>
-    <text x="880" y="550" fill="#714000">Held for you</text>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" font-family="Geist, Inter, system-ui, sans-serif">
+  <defs><radialGradient id="g" cx="0.67" cy="0.75" r="0.6"><stop offset="0" stop-color="#d6e0d0" stop-opacity="0.16"/><stop offset="1" stop-color="#090b0c" stop-opacity="0"/></radialGradient></defs>
+  <rect width="1200" height="630" fill="#090b0c"/><rect width="1200" height="630" fill="url(#g)"/>
+  <text x="80" y="120" fill="#a1aaa5" font-size="30" font-weight="600">Syntra</text>
+  <g fill="#eaece6" font-size="80" font-weight="500" letter-spacing="-3"><text x="80" y="230">Let intelligence flow.</text><text x="80" y="325">Keep control <tspan font-family="Newsreader, Georgia, serif" font-style="italic">human.</tspan></text></g>
+  <g fill="none" stroke-linecap="round"><path d="M-20 470 C 160 380 260 380 400 470 S 620 560 800 470" stroke="#d6e0d0" stroke-opacity="0.9" stroke-width="3"/><path d="M-20 488 C 160 362 260 398 400 470 S 620 578 800 470" stroke="#d6e0d0" stroke-opacity="0.35" stroke-width="2"/><path d="M-20 452 C 160 398 260 362 400 470 S 620 542 800 470" stroke="#d6e0d0" stroke-opacity="0.35" stroke-width="2"/><path d="M800 470 C 940 400 1060 540 1220 470" stroke="#6c7772" stroke-width="2" stroke-dasharray="4 12"/></g>
+  <circle cx="800" cy="470" r="30" fill="#221e16" stroke="#b9a77c" stroke-width="3"/><path d="M793 459v22M807 459v22" stroke="#d8c8a2" stroke-width="4" stroke-linecap="round"/>
 </svg>

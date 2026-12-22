@@ -1,7 +1,8 @@
 /*
- * Syntra design tokens. "Nothing passes without a signature."
- * Cool paper, ink navy, cobalt for action. Amber is reserved for "waiting on a person".
- * Also read by scripts/generate-*-report.mjs, so keep variable names stable.
+ * Syntra design tokens: "the living workflow".
+ * The first block is the light set used in print. The PDF reports (syntra/pdf_report.py and
+ * scripts/generate-*-report.mjs) read this file, so keep variable names stable.
+ * On screen the dark set below applies. Amber is reserved for "waiting on a person".
  */
 :root {
   --bg-canvas: #eef1f4;
@@ -55,4 +56,43 @@
   --radius-md: 6px;
   --control: 36px;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media screen {
+  :root {
+    color-scheme: dark;
+
+    --bg-canvas: #090b0c;
+    --bg-subtle: #111516;
+    --bg-surface: #171c1d;
+    --bg-elevated: #1b2122;
+    --bg-hover: #1f2627;
+
+    --ink-primary: #eaece6;
+    --ink-secondary: #a1aaa5;
+    --ink-muted: #8b958f;
+    --ink-on-accent: #0c100e;
+
+    --border-subtle: #1f2627;
+    --border-default: #293031;
+    --border-strong: #6c7772;
+
+    --accent: #d6e0d0;
+    --accent-hover: #e8efe4;
+    --accent-soft: #212a26;
+
+    --hold-ink: #d8c8a2;
+    --hold-bg: #221e16;
+    --hold-line: #b9a77c;
+    --hold-surface: #181712;
+    --ok-ink: #a9c7ae;
+    --ok-bg: #16211b;
+    --bad-ink: #e4a89c;
+    --bad-bg: #291917;
+
+    --font-sans: "Geist", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-serif: "Newsreader", Georgia, serif;
+    --font-mono: "Geist Mono", ui-monospace, Menlo, monospace;
+    --flow: cubic-bezier(0.45, 0.05, 0.25, 1);
+  }
 }

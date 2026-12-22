@@ -55,25 +55,9 @@ select { min-height: var(--control); }
 .skeleton span { height: 14px; border-radius: var(--radius-sm); background: var(--border-subtle); animation: pulse 1.4s ease-in-out infinite; }
 .skeleton span:nth-child(even) { width: 70%; }
 @keyframes pulse { 50% { opacity: 0.45; } }
-.logo { display: inline-flex; align-items: center; gap: var(--space-2); font-weight: 750; font-size: var(--text-lg); letter-spacing: -0.02em; color: var(--ink-primary); }
-.logo-bar { fill: var(--accent); }
+.logo { display: inline-flex; align-items: center; gap: var(--space-2); font-weight: 600; font-size: var(--text-lg); letter-spacing: -0.02em; color: var(--ink-primary); }
+.logo-bar { fill: var(--hold-line); }
 .boot { max-width: 360px; margin: 30vh auto; padding: 0 var(--space-4); }
-
-/* Signature: the gate rail */
-.rail { display: flex; align-items: stretch; gap: 0; background: var(--bg-surface); border: 1px solid var(--border-default); border-radius: var(--radius-md); padding: var(--space-4) var(--space-3); }
-.station { flex: 1; min-width: 0; position: relative; display: grid; justify-items: center; align-content: start; gap: var(--space-1); text-align: center; }
-.station::before { content: ""; position: absolute; top: 13px; left: -50%; width: 100%; height: 2px; background: var(--border-default); }
-.station:first-child::before, .hold-bar + .station::before { display: none; }
-.station-done::before, .station-active::before { background: var(--ink-primary); }
-.station-mark { position: relative; z-index: 1; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; border: 2px solid var(--border-strong); background: var(--bg-surface); color: var(--ink-muted); }
-.station-done .station-mark { background: var(--ink-primary); border-color: var(--ink-primary); color: var(--ink-on-accent); }
-.station-active .station-mark { border-color: var(--accent); color: var(--accent); }
-.station-stopped .station-mark { background: var(--bad-bg); border-color: var(--bad-ink); color: var(--bad-ink); }
-.station-name { font-weight: 650; font-size: var(--text-sm); }
-.station-state { font-size: var(--text-xs); color: var(--ink-muted); }
-.hold-bar { display: grid; justify-items: center; align-content: start; gap: var(--space-2); padding: 0 var(--space-2); font-size: var(--text-xs); font-weight: 700; color: var(--hold-ink); white-space: nowrap; }
-.hold-bar-post { width: 8px; height: 44px; margin-top: -8px; border-radius: 3px; background: var(--hold-line); transform-origin: top; animation: drop 320ms var(--ease) both; }
-@keyframes drop { from { transform: scaleY(0); } }
 
 /* Composer */
 .composer-wrap { display: grid; gap: var(--space-4); }
@@ -165,18 +149,13 @@ th { font-size: var(--text-xs); color: var(--ink-muted); font-weight: 600; borde
 .event-msg { color: var(--ink-secondary); overflow-wrap: anywhere; }
 
 /* Overlays */
-.overlay { position: fixed; inset: 0; background: rgb(19 26 38 / 0.45); z-index: 10; }
+.overlay { position: fixed; inset: 0; background: rgb(4 6 6 / 0.72); z-index: 10; }
 .dialog { position: fixed; z-index: 11; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(640px, calc(100vw - 32px)); max-height: 85svh; overflow: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); background: var(--bg-surface); border-radius: var(--radius-md); padding: var(--space-5); }
 .dialog h2 { margin: 0; }
 .drawer { position: fixed; z-index: 11; inset: 0 auto 0 0; width: min(320px, 88vw); display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-3); background: var(--bg-subtle); }
 .drawer-close { align-self: flex-end; }
 
 /* Workflow */
-.flow-canvas { height: 280px; background: var(--bg-surface); border: 1px solid var(--border-default); border-radius: var(--radius-md); }
-.flow-node { width: 160px; padding: var(--space-3); text-align: center; font-size: var(--text-sm); font-weight: 650; background: var(--bg-surface); border: 2px solid var(--ink-primary); border-radius: var(--radius-sm); }
-.flow-node-check { border-color: var(--hold-line); background: var(--hold-bg); }
-.react-flow__handle { width: 9px; height: 9px; background: var(--ink-primary); }
-.react-flow__edge-path { stroke: var(--border-strong); stroke-width: 2; }
 .flow-editor { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: var(--space-4); }
 .rows li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--space-3); padding: var(--space-2) 0; border-bottom: 1px solid var(--border-subtle); font-size: var(--text-sm); }
 .rows li > span:first-child { min-width: 0; }
@@ -201,9 +180,6 @@ th { font-size: var(--text-xs); color: var(--ink-muted); font-weight: 600; borde
   .panel, .decision { padding: var(--space-4); }
   .tabs button, .home-link { min-height: var(--control); display: inline-flex; align-items: center; }
   h1 { font-size: var(--text-lg); }
-  .rail { padding: var(--space-3) var(--space-1); }
-  .station-name, .station-state { font-size: var(--text-xs); }
-  .hold-bar { width: 48px; padding: 0; text-align: center; white-space: normal; line-height: 1.25; }
   .run-head { gap: var(--space-1); }
   .page { gap: var(--space-4); }
   .decision-actions > .btn { flex: 1 1 40%; }

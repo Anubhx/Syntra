@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import ReactFlow, { Background, Controls, MarkerType, Position, useNodesState, type Connection } from "reactflow";
+import ReactFlow, { Background, Controls, Position, useNodesState, type Connection, type EdgeProps } from "reactflow";
 import "reactflow/dist/base.css";
 import { ApiError, type Api } from "../api/client";
 import type { AgentType, Flow } from "../api/types";
@@ -7,6 +7,15 @@ import { GateRail } from "../components/GateRail";
 import { Button, Icon, Notice, Skeleton } from "../components/ui";
 import { orderNodes } from "../lib/flow";
 import { AGENTS } from "../lib/format";
+
+/** Connections drawn as the same flowing line used everywhere else. */
+function FlowEdge({ sourceX: x1, sourceY: y1, targetX: x2, targetY: y2, data }: EdgeProps) {
+  const k = Math.max(40, Math.abs(x2 - x1) * 0.45);
+  const path = (sway: number) => `M${x1} ${y1}C${x1 + k} ${y1 - 14 + sway} ${x2 - k} ${y2 + 14 + sway} ${x2} ${y2}`;
+  const held = data?.held ? "is-held" : "";
+  return <g><path className={held} d={path(0)} /><path className={`is-side ${held}`} d={path(9)} /><path className={`is-side ${held}`} d={path(-9)} /></g>;
+}
+const EDGE_TYPES = { flow: FlowEdge };
 
 const TYPES = Object.keys(AGENTS) as AgentType[];
 
@@ -48,7 +57,15 @@ export default function WorkflowPage({ api }: { api: Api }) {
         sourcePosition: Position.Right,
         targetPosition: Position.Left,
         className: n.manual_checkpoint ? "flow-node flow-node-check" : "flow-node",
-        data: { label: AGENTS[n.agent_type].label + (n.manual_checkpoint ? " · pauses" : "") },
+        data: {
+          label: (
+            <>
+              <strong>{AGENTS[n.agent_type].label}</strong>
+              <small>{AGENTS[n.agent_type].does}</small>
+              {n.manual_checkpoint && <small className="flow-stop">Then waits for approval</small>}
+            </>
+          ),
+        },
       }))
     );
   }, [flow, setNodes]);
@@ -127,7 +144,11 @@ export default function WorkflowPage({ api }: { api: Api }) {
   };
 
   const stop = orderNodes(flow).find((n) => n.manual_checkpoint);
-  const edges = flow.edges.map((e) => ({ ...e, markerEnd: { type: MarkerType.ArrowClosed } }));
+  const edges = flow.edges.map((e) => ({
+    ...e,
+    type: "flow",
+    data: { held: flow.nodes.find((n) => n.id === e.source)?.manual_checkpoint },
+  }));
 
   return (
     <div className="page">
@@ -170,7 +191,7 @@ export default function WorkflowPage({ api }: { api: Api }) {
       </div>
 
       <div className="flow-canvas">
-        <ReactFlow nodes={nodes} edges={edges} onNodesChange={onNodesChange} onNodeDragStop={(_, moved) => change({ nodes: flow.nodes.map((n) => (n.id === moved.id ? { ...n, position: { x: Math.round(moved.position.x), y: Math.round(moved.position.y) } } : n)) })} onConnect={(c: Connection) => connect(c.source!, c.target!)} nodesFocusable={false} edgesFocusable={false} fitView minZoom={0.3} zoomOnScroll={false} preventScrolling={false}>
+        <ReactFlow nodes={nodes} edges={edges} edgeTypes={EDGE_TYPES} onNodesChange={onNodesChange} onNodeDragStop={(_, moved) => change({ nodes: flow.nodes.map((n) => (n.id === moved.id ? { ...n, position: { x: Math.round(moved.position.x), y: Math.round(moved.position.y) } } : n)) })} onConnect={(c: Connection) => connect(c.source!, c.target!)} nodesFocusable={false} edgesFocusable={false} fitView minZoom={0.3} zoomOnScroll={false} preventScrolling={false}>
           <Background gap={24} />
           <Controls showInteractive={false} />
         </ReactFlow>

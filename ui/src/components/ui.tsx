@@ -4,6 +4,7 @@ import type { Tone } from "../lib/format";
 const PATHS = {
   check: "M5 12.5l4.5 4.5L19 7.5",
   close: "M6 6l12 12M18 6L6 18",
+  play: "M8 5.5v13l10.5-6.5z",
   dot: "M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6",
   hold: "M9 6v12M15 6v12",
   spin: "M12 4a8 8 0 1 0 8 8",
@@ -86,8 +87,8 @@ export function Logo() {
   return (
     <span className="logo">
       <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M2 12h7M15 12h7" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
-        <rect x="10" y="4" width="4" height="16" rx="1.5" className="logo-bar" />
+        <path d="M1.5 14c3.5 0 4-4 7-4M15.5 14c3 0 3.5-4 7-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+        <rect x="10.6" y="4" width="2.8" height="16" rx="1.4" className="logo-bar" />
       </svg>
       Syntra
     </span>

@@ -1,267 +1,228 @@
-import { useEffect, useRef, useState } from "react";
-import type { Decision, Gate, Run, RunEvent } from "../api/types";
-import { ActivityLog } from "../components/ActivityLog";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { Decision, Gate } from "../api/types";
+import { Ambient } from "../components/Ambient";
 import { Composer } from "../components/Composer";
 import { DecisionPanel } from "../components/DecisionPanel";
-import { Answer } from "../components/Results";
-import { SignatureLine, type Phase } from "../components/SignatureLine";
-import { Button, Icon, Status } from "../components/ui";
-import { STATUS } from "../lib/format";
+import { LivingWorkflow } from "../components/LivingWorkflow";
+import { Strands } from "../components/Strands";
+import { Button, Icon } from "../components/ui";
 
-/* Everything shown as product on this page is a labelled sample. It runs in the browser and calls nothing. */
+/* Product shown on this page is a labelled sample. It runs in the browser and calls nothing. */
 
-const GOAL = "Move the orders database to the new schema";
-const GATE: Gate = {
-  gate_id: "sample", run_id: "sample", node_id: "reviewer", upstream_nodes: ["planner", "researcher", "reviewer"],
-  risk_level: "high",
-  proposed_action: "Apply the schema migration to the production database",
-  reasoning: "This changes live data, and there is no automatic way back.",
+const jumpTo = (id: string) => {
+  const target = document.getElementById(id);
+  target?.scrollIntoView({ behavior: "auto", block: "start" });
+  target?.focus({ preventScroll: true });
 };
 
-const FEED: [string, string, string][] = [
-  ["09:00", "Plan", "Split the goal into 3 steps. One is rated high risk."],
-  ["09:01", "Research", "Read the migration guide and the team runbook."],
-  ["09:02", "Review", "Proposed one action: apply to production."],
-  ["09:02", "Syntra", "Stopped. Waiting for a person."],
-];
-
-type Sample = { phase: Phase; decision?: Decision; round: number };
-
-/** The product, working: agent activity on the left, the real approval card on the right. */
-function Demo() {
-  const [sample, setSample] = useState<Sample>({ phase: "held", round: 0 });
-  const timer = useRef<number>();
-  useEffect(() => () => window.clearTimeout(timer.current), []);
-  const { phase, decision, round } = sample;
-
-  const decide = async (next: Decision) => {
-    if (next.decision === "send_back") {
-      setSample({ phase: "working", decision: next, round });
-      timer.current = window.setTimeout(() => setSample({ phase: "held", decision: next, round: round + 1 }), 1600);
-    } else {
-      setSample({ phase: next.decision === "reject" ? "rejected" : "done", decision: next, round });
-    }
-  };
-  const reset = () => {
-    window.clearTimeout(timer.current);
-    setSample({ phase: "held", round: round + 1 });
-  };
-
-  const after: [string, string, string][] = !decision
-    ? []
-    : decision.decision === "send_back"
-      ? [["09:04", "You", `Sent back: ${decision.feedback}`], ["09:05", "Review", phase === "working" ? "Redoing the proposal…" : "New proposal is ready."]]
-      : decision.decision === "reject"
-        ? [["09:04", "You", `Rejected: ${decision.notes}`], ["09:04", "Syntra", "Run ended. Nothing was changed."]]
-        : [["09:04", "You", decision.decision === "edit" ? `Approved with your wording: ${decision.edited_action}` : "Approved as written."], ["09:05", "Execute", "Applied the approved action."]];
-  const status = { held: "Needs you", working: "Working", done: "Completed", rejected: "Rejected" }[phase];
-
-  return (
-    <div className="demo">
-      <SignatureLine phase={phase} label="Sample run progress" />
-      <div className="window">
-        <div className="window-bar">
-          <p><span>Sample run</span>{GOAL}</p>
-          <p className={`window-status is-${phase}`} role="status">{status}</p>
-        </div>
-        <div className="window-body">
-          <div className="feed">
-            <h2>Agent activity</h2>
-            <ol>
-              {[...FEED, ...after].map(([time, who, what], i) => (
-                <li key={`${i}-${what}`} className={who === "You" ? "is-you" : undefined} style={{ animationDelay: `${i < FEED.length ? 300 + i * 260 : 0}ms` }}>
-                  <time>{time}</time>
-                  <strong>{who}</strong>
-                  <span>{what}</span>
-                </li>
-              ))}
-            </ol>
-          </div>
-          <div className="verdict">
-            {phase === "held" && (
-              <DecisionPanel
-                key={round}
-                gate={GATE}
-                concerns={["No rollback has been rehearsed yet.", "Orders are being written while this runs."]}
-                revision={decision?.decision === "send_back" ? { revision: 1, feedback: decision.feedback } : undefined}
-                onDecide={decide}
-              />
-            )}
-            {phase === "working" && (
-              <div className="outcome"><p className="outcome-title"><Icon name="spin" size={20} /> Redoing the review</p><p>Your note goes back to the agents. The run will stop here again.</p></div>
-            )}
-            {(phase === "done" || phase === "rejected") && (
-              <div className={`outcome is-${phase}`}>
-                <p className="outcome-title"><Icon name={phase === "done" ? "check" : "close"} size={20} /> {phase === "done" ? "Approved by you" : "Rejected by you"}</p>
-                <p>{phase === "done" ? "Only the action you approved was carried out, and your decision is in the log." : "The run ended here. Your reason is kept with it."}</p>
-                <Button onClick={reset}>Try another answer</Button>
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-      <p className="demo-note">This is a sample you can use. Nothing is sent or run.</p>
-    </div>
-  );
-}
-
-const AGENTS = [
-  { name: "Plan", text: "Splits your goal into steps and rates the risk of each before any work starts.", hands: "a risk-rated plan" },
-  { name: "Research", text: "Gathers evidence and keeps the source attached. If live search finds nothing, the run says so.", hands: "findings with sources" },
-  { name: "Review", text: "Reads the plan against the evidence and proposes one action, with how risky it is.", hands: "one proposed action" },
-  { name: "Execute", text: "Carries out what was approved, in the wording that was approved.", hands: "the result and its record" },
-];
-
-const RISKS = [
-  { level: "Low", action: "Read the current schema", stops: false },
-  { level: "Medium", action: "Change a setting on staging", stops: true },
-  { level: "High", action: "Apply the migration to production", stops: true },
-];
-
-const ANSWERED: Run = {
-  run_id: "sample", goal: GOAL, status: "completed", active_agent: null, risk_level: "high", created_at: "", grounded: true,
-  execution: { result_summary: "The migration was applied in two phases." },
-  verification: {
-    total_claims: 2, verified_claims: 1, flagged_claims: 1,
-    checks: [
-      { claim: "New columns can be added without locking reads.", verdict: "verified", evidence: "Migration guide", evidence_url: "https://example.com/docs" },
-      { claim: "The change finishes in under a minute.", verdict: "unverified" },
-    ],
+const CHAPTERS = [
+  {
+    id: "c-plan", name: "Planning", text: "Breaks your goal into steps and rates the risk of each one before any work starts.",
+    made: "Plan", lines: [["Low", "Read the current schema"], ["Low", "Rehearse on staging"], ["High", "Apply to production"]],
   },
-};
+  {
+    id: "c-research", name: "Research", text: "Gathers evidence and keeps the source attached. If live search finds nothing, the run says so.",
+    made: "Findings", lines: [["Source", "Migration guide"], ["Source", "Team runbook"], ["Open", "How long does the backfill take?"]],
+  },
+  {
+    id: "c-review", name: "Review", text: "Reads the plan against the evidence and proposes one action, with how risky it is.",
+    made: "Proposal", lines: [["Action", "Apply the schema migration"], ["Risk", "High"], ["Concern", "No rollback rehearsed"]],
+  },
+  {
+    id: "c-execute", name: "Execution", text: "Carries out what was approved, in the wording that was approved.",
+    made: "Result", lines: [["Applied", "As approved, in two phases"], ["Kept", "Decision, time and reason"]],
+  },
+];
 
-const EVENTS: RunEvent[] = [
-  ["run_started", "orchestrator", "Goal received"],
-  ["message_handoff", "planner", "Plan handed to Research: 3 steps, one high risk"],
-  ["tool_call", "researcher", "Searched for the migration guide"],
-  ["message_handoff", "reviewer", "Proposed action held for a person"],
-  ["state_transition", "orchestrator", "Person approved the action unchanged"],
-  ["run_completed", "executor", "Migration applied"],
-].map(([event_type, agent, message], i) => ({
-  event_id: `s${i}`, seq: i + 1, event_type, agent, message, data: {}, timestamp: `2026-01-01T09:0${i}:00`,
-}));
+/** Four agents along one line. The line fills as each agent comes into view. */
+function Agents() {
+  const [reached, setReached] = useState(0);
+  const list = useRef<HTMLOListElement>(null);
+  useEffect(() => {
+    if (!("IntersectionObserver" in window) || !list.current) return;
+    const steps = [...list.current.children];
+    // The area reaches far above the screen, so a jump past a step still lights it.
+    const seen = new IntersectionObserver(
+      (entries) => entries.forEach((e) => e.isIntersecting && setReached((n) => Math.max(n, steps.indexOf(e.target)))),
+      { rootMargin: "100000px 0px -35% 0px" }
+    );
+    steps.forEach((step) => seen.observe(step));
+    return () => seen.disconnect();
+  }, []);
 
-/** Choose where a run stops; the line redraws. */
-function Lifecycle() {
-  const [gateAfter, setGateAfter] = useState(3);
   return (
-    <section className="act" aria-labelledby="life-title">
-      <div className="wrap">
-        <div className="act-head">
-          <h2 id="life-title">From request to result</h2>
-          <p>Every run travels the same line. In the workflow editor you choose where it must stop, whatever the risk rating.</p>
+    <section className="chapter" id="how" tabIndex={-1} aria-labelledby="how-title">
+      <div className="wide">
+        <h2 id="how-title">Four agents.<br />One <em>unbroken</em> line of work.</h2>
+        <p className="intro">Each agent has one job and hands the next a typed message, so you can always see what was passed on.</p>
+        <div className="river">
+          <Strands links={CHAPTERS.slice(1).map((c, i) => ({ from: CHAPTERS[i].id, to: c.id, state: reached > i ? "lit" : "idle" }))} />
+          <ol ref={list}>
+            {CHAPTERS.map((c, i) => (
+              <li key={c.id} className={reached >= i ? "is-reached" : undefined}>
+                <span className="river-port" data-port={c.id} aria-hidden="true" />
+                <div className="river-text"><h3>{c.name}</h3><p>{c.text}</p></div>
+                <div className="made">
+                  <p className="made-title">{c.made}, from a sample run</p>
+                  <dl>{c.lines.map(([k, v]) => <div key={v}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
+                </div>
+              </li>
+            ))}
+          </ol>
         </div>
-        <fieldset className="stops">
-          <legend>Stop for approval after</legend>
-          {["Plan", "Research", "Review"].map((name, i) => (
-            <label key={name}>
-              <input type="radio" name="stop" checked={gateAfter === i + 1} onChange={() => setGateAfter(i + 1)} />
-              {name}
-            </label>
-          ))}
-        </fieldset>
-        <SignatureLine gateAfter={gateAfter} label="Workflow with your chosen stop" />
-        <dl className="endings">
-          {([
-            ["completed", "The approved work was carried out."],
-            ["rejected", "A person said no, and why."],
-            ["degraded", "Something needed was missing, and the run says what."],
-            ["stopped_budget", "The run reached its cap on steps or redos."],
-            ["failed", "An error ended it. Edit the goal and run it again."],
-          ] as [keyof typeof STATUS, string][]).map(([status, text]) => (
-            <div key={status}>
-              <dt><Status tone={STATUS[status].tone}>{STATUS[status].label}</Status></dt>
-              <dd>{text}</dd>
-            </div>
-          ))}
-        </dl>
       </div>
     </section>
   );
 }
 
-interface Props { onSubmit: (goal: string) => void; initialGoal?: string; onSignUp: () => void; onSignIn: () => void }
+const GATE: Gate = {
+  gate_id: "sample", run_id: "sample", node_id: "reviewer", upstream_nodes: ["planner", "researcher", "reviewer"], risk_level: "high",
+  proposed_action: "Apply the schema migration to the production database",
+  reasoning: "This changes live data, and there is no automatic way back.",
+};
+const BRANCHES = [
+  { id: "b-go", on: ["approve", "edit"], name: "Execution goes ahead", text: "Only the action you approved, in your wording if you changed it." },
+  { id: "b-back", on: ["send_back"], name: "Back to the agents", text: "Your note goes with it. The run returns to this point." },
+  { id: "b-end", on: ["reject"], name: "The run ends", text: "Nothing is executed. Your reason is kept." },
+];
 
-export function Landing({ onSubmit, initialGoal, onSignUp, onSignIn }: Props) {
+/** The app's real approval card, with the three ways the line can continue. */
+function Control() {
+  const [decision, setDecision] = useState<Decision | null>(null);
+  const [round, setRound] = useState(0);
+  const result = useRef<HTMLParagraphElement>(null);
+  const chosen = BRANCHES.find((b) => decision && b.on.includes(decision.decision));
+  useEffect(() => { if (decision) result.current?.focus(); }, [decision]);
+
   return (
-    <div className="landing">
+    <section className="chapter control" id="control" tabIndex={-1} aria-labelledby="control-title">
+      <div className="wide">
+        <div className="control-head">
+          <h2 id="control-title">The line stops.<br />You <em>decide.</em></h2>
+          <p className="intro">Low-risk steps run on their own. By default, medium and high-risk actions wait here for as long as you need. This is the approval card from the app: try it.</p>
+        </div>
+        <div className="fork">
+          <Strands flowing={decision !== null} links={BRANCHES.map((b) => ({ from: "fork", to: b.id, state: b === chosen ? "lit" : "idle" }))} />
+          <div className="fork-panel">
+            <p className="sample-tag">Sample. Nothing is sent or run.</p>
+            {decision && chosen ? (
+              <div className="answered">
+                <p ref={result} tabIndex={-1} className="answered-title"><Icon name={decision.decision === "reject" ? "close" : "check"} size={18} /> {chosen.name}</p>
+                <p>{decision.decision === "send_back" ? `Your note: “${decision.feedback}”` : decision.decision === "reject" ? `Your reason: “${decision.notes}”` : decision.decision === "edit" ? `Approved as: “${decision.edited_action}”` : "Approved as written."}</p>
+                <Button onClick={() => { setDecision(null); setRound(round + 1); }}>Try another answer</Button>
+              </div>
+            ) : (
+              <DecisionPanel key={round} gate={GATE} concerns={["No rollback has been rehearsed.", "Orders are being written while this runs."]} onDecide={async (d) => setDecision(d)} />
+            )}
+            <span className="fork-port" data-port="fork" aria-hidden="true" />
+          </div>
+          <ul className="branches">
+            {BRANCHES.map((b) => (
+              <li key={b.id} className={b === chosen ? "is-chosen" : undefined}>
+                <span className="branch-port" data-port={b.id} aria-hidden="true" />
+                <strong>{b.name}</strong>
+                <span>{b.text}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/* Minutes into a sample run that starts at 09:00. */
+const LANES = [
+  { who: "Planning", from: 0, to: 2, log: [["09:00", "Goal received"], ["09:01", "Goal split into 3 steps"], ["09:02", "Plan handed to Research. One step is high risk"]] },
+  { who: "Research", from: 2, to: 6, log: [["09:02", "Searched for the migration guide"], ["09:04", "Read the team runbook"], ["09:06", "Findings handed to Review with 2 sources"]] },
+  { who: "Review", from: 6, to: 8, log: [["09:06", "Compared the plan with the findings"], ["09:08", "Proposed one action, rated high risk"]] },
+  { who: "You", from: 8, to: 17, log: [["09:08", "The run paused and waited for a person"], ["09:17", "Approved, with the action unchanged"]] },
+  { who: "Execution", from: 17, to: 20, log: [["09:17", "Received the approved action"], ["09:20", "Migration applied. Run finished"]] },
+];
+
+function Transparency() {
+  const [lane, setLane] = useState(3);
+  const open = LANES[lane];
+  return (
+    <section className="chapter" id="transparency" tabIndex={-1} aria-labelledby="trace-title">
+      <div className="wide">
+        <h2 id="trace-title">See who did <em>what,</em><br />and for how long.</h2>
+        <p className="intro">Every search, handover and decision is recorded in order. Pick a row in this sample run.</p>
+        <div className="trace">
+          <div className="lanes" role="group" aria-label="Sample run, 09:00 to 09:20">
+            {LANES.map((l, i) => (
+              <button key={l.who} type="button" className={`lane${l.who === "You" ? " is-you" : ""}`} aria-pressed={i === lane} onClick={() => setLane(i)}>
+                <span className="lane-who">{l.who}</span>
+                <span className="lane-track" aria-hidden="true"><i style={{ left: `${l.from * 5}%`, width: `${(l.to - l.from) * 5}%` }} /></span>
+                <span className="lane-time">{l.to - l.from} min</span>
+              </button>
+            ))}
+          </div>
+          <div className="trace-log" aria-live="polite">
+            <h3>{open.who}</h3>
+            <ol>{open.log.map(([time, text]) => <li key={text}><time>{time}</time><span>{text}</span></li>)}</ol>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+interface Props { onSubmit: (goal: string) => void; initialGoal?: string; onSignUp: () => void }
+
+export function Landing({ onSubmit, initialGoal, onSignUp }: Props) {
+  const [paused, setPaused] = useState(false);
+  const [stage, setStage] = useState("");
+  const follow = useCallback((s: string) => setStage(s), []);
+
+  return (
+    <div className="landing" data-motion={paused ? "off" : "on"}>
       <section className="hero" aria-labelledby="hero-title">
-        <div className="wrap">
-          <div className="hero-head">
-            <h1 id="hero-title">AI agents do the work.<br />Humans make the decisions.</h1>
-            <div className="hero-ask">
-              <p>Four agents plan, research and review your goal. A risky action waits until you approve it, send it back or turn it down.</p>
-              <Composer signedIn={false} compact examples={false} busy={false} error={null} initialGoal={initialGoal} onSubmit={onSubmit} />
+        <Ambient paused={paused} />
+        <div className="wide hero-grid">
+          <div className="hero-text">
+            <p className={`pulse${stage === "Waiting for you" ? " is-held" : ""}`}><i aria-hidden="true" />Sample run: {stage.toLowerCase()}</p>
+            <h1 id="hero-title"><span>Let intelligence flow.</span> <span>Keep control <em>human.</em></span></h1>
+            <p className="intro">Four specialised agents plan, research and review your goals. Every consequential action pauses for your approval.</p>
+            <div className="hero-actions">
+              <Button variant="primary" onClick={onSignUp}>Start building</Button>
+              <Button variant="quiet" onClick={() => jumpTo("how")}>See how it works</Button>
             </div>
+            <button type="button" className="motion-toggle" aria-pressed={paused} onClick={() => setPaused(!paused)}>
+              <Icon name={paused ? "play" : "hold"} size={13} /> {paused ? "Play motion" : "Pause motion"}
+            </button>
           </div>
-          <Demo />
+          <LivingWorkflow paused={paused} onStage={follow} />
         </div>
       </section>
 
-      <section className="act paper" aria-labelledby="agents-title">
-        <div className="wrap">
-          <div className="act-head">
-            <h2 id="agents-title">Four agents, one job each</h2>
-            <p>Each hands the next a typed message, so you can see exactly what was passed on.</p>
+      <Agents />
+      <Control />
+      <Transparency />
+
+      <section className="chapter" aria-labelledby="trust-title">
+        <div className="wide trust">
+          <h2 id="trust-title">When someone asks who <em>allowed</em> this, you have the answer.</h2>
+          <div className="receipt">
+            <p className="sample-tag">Sample run record</p>
+            <dl>
+            <div><dt>Asked for</dt><dd>Move the orders database to the new schema</dd></div>
+            <div><dt>Agents proposed</dt><dd>Apply the schema migration to production</dd></div>
+            <div className="is-you"><dt>You approved</dt><dd>The same action, unchanged, at 09:17</dd></div>
+            <div><dt>Agents carried out</dt><dd>That action and nothing else</dd></div>
+            <div><dt>Claims checked</dt><dd>1 of 2 matched a source. The other is marked for you to verify.</dd></div>
+            </dl>
           </div>
-          <ol className="stairs">
-            {AGENTS.map((agent) => (
-              <li key={agent.name}>
-                <h3>{agent.name}</h3>
-                <p>{agent.text}</p>
-                <p className="hands"><span>Hands over</span> {agent.hands}</p>
-              </li>
-            ))}
-          </ol>
+          <p className="trust-note">A finished run can be downloaded as a report, with the decision in it.</p>
         </div>
       </section>
 
-      <section className="act gatewall" aria-labelledby="gate-title">
-        <div className="wrap">
-          <div className="act-head">
-            <h2 id="gate-title">Risk decides what waits</h2>
-            <p>By default, low-risk work carries on. Medium and high-risk actions stop, because a wrong one is expensive to undo.</p>
-          </div>
-          <ul className="risks">
-            {RISKS.map((r) => (
-              <li key={r.level} className={r.stops ? "stops-here" : "passes"}>
-                <p className="risk-level">{r.level} risk</p>
-                <p className="risk-action">{r.action}</p>
-                <span className="track" aria-hidden="true"><i /></span>
-                <p className="risk-result"><Icon name={r.stops ? "hold" : "check"} size={14} /> {r.stops ? "Waits for you" : "Runs on its own"}</p>
-              </li>
-            ))}
-          </ul>
-          <ul className="rules">
-            <li>A rejection needs a reason.</li>
-            <li>A send back carries your note into the redo.</li>
-            <li>The time you take to decide is not charged to the run.</li>
-          </ul>
-        </div>
-      </section>
-
-      <Lifecycle />
-
-      <section className="act dark" aria-labelledby="trust-title">
-        <div className="wrap trust">
-          <div className="act-head">
-            <h2 id="trust-title">Nothing happens off the record</h2>
-            <p>Every handover, search and decision is written down in order. Claims in an answer are marked when no source matches them, and a finished run can be downloaded as a report.</p>
-          </div>
-          <div className="ledger">
-            <ActivityLog events={EVENTS} runId="sample" />
-            <Answer run={ANSWERED} />
-          </div>
-        </div>
-      </section>
-
-      <section className="act finale" aria-labelledby="close-title">
-        <div className="wrap">
-          <h2 id="close-title">Give the agents the work.<br />Keep the decision.</h2>
-          <div className="finale-actions">
-            <Button variant="primary" onClick={onSignUp}>Create account</Button>
-            <Button variant="quiet" onClick={onSignIn}>Sign in</Button>
-          </div>
+      <section className="chapter finale" id="start" aria-labelledby="start-title">
+        <Ambient paused={paused} focus={[0, -0.1]} />
+        <div className="wide">
+          <h2 id="start-title">Intelligence in motion.<br />Humans in <em>control.</em></h2>
+          <Composer signedIn={false} examples={false} busy={false} error={null} initialGoal={initialGoal} onSubmit={onSubmit} />
+          <p className="finale-or">New here? <button type="button" className="link-button" onClick={onSignUp}>Create an account</button></p>
         </div>
       </section>
     </div>
