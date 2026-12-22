@@ -333,7 +333,8 @@ class Orchestrator:
                     node_proposed_action = action_to_execute
                     node_reasoning = msg.reasoning
                     node_risk = final_risk
-                    reviewer_requires_hitl = bool(review_payload.get("requires_hitl", False))
+                    # A goal that tried to steer the agents is never waved through on the agents' own say.
+                    reviewer_requires_hitl = bool(review_payload.get("requires_hitl", False)) or untrusted_flagged
                     self.state_store.update(
                         rid,
                         writer="orchestrator",

@@ -99,7 +99,7 @@ def _human_source(raw: str) -> str:
 
 def _confidence_sentence(verification: dict[str, Any] | None) -> str:
     if not verification or not verification.get("total_claims"):
-        return "All statements in this summary are grounded in the information gathered."
+        return "This answer was not checked against sources."
     total = int(verification.get("total_claims", 0))
     verified = int(verification.get("verified_claims", 0))
     flagged = int(verification.get("flagged_claims", 0))
@@ -135,7 +135,8 @@ def build_results_report_html(run_state: dict[str, Any]) -> str:
             if not isinstance(item, dict):
                 continue
             title = _plain_text(item.get("company_name") or item.get("title") or item.get("name") or "Listing")
-            link = item.get("apply_link") or item.get("url") or ""
+            link = str(item.get("apply_link") or item.get("url") or "")
+            link = link if link.lower().startswith(("http://", "https://")) else ""
             notes = _plain_text(item.get("notes") or item.get("summary") or "")
             link_part = f' — <a href="{_esc(link)}">{_esc(link)}</a>' if link else ""
             notes_part = f" · {notes}" if notes else ""
@@ -420,7 +421,8 @@ def _html_to_pdf_bytes(html_doc: str, *, fallback_title: str = "Syntra Report", 
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
             try:
-                page = browser.new_page()
+                # Report text comes from the web and the model, so the page may not run code or reach anything.
+                page = browser.new_context(java_script_enabled=False, offline=True).new_page()
                 page.set_content(html_doc, wait_until="load")
                 return page.pdf(
                     format="A4",

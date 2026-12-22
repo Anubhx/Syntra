@@ -7,7 +7,9 @@ import json
 import logging
 import os
 import time
+from collections import Counter
 from pathlib import Path
+from threading import Lock
 from typing import Any, Literal
 
 import psycopg
@@ -19,13 +21,13 @@ from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
 from syntra.auth import auth_configured, require_clerk_user
-from syntra.config import allowed_origins, is_deployed, run_seconds
+from syntra.config import allowed_origins, is_deployed, run_seconds, runs_per_day
 from syntra.cost import UsageTracker
 from syntra.db import NeonDatabase, load_database_url, load_unpooled_database_url
 from syntra.event_log import EventLog
 from syntra.flow import FlowDefinition, FlowValidationError, default_flow_definition, validate_flow
 from syntra.gemini_client import GeminiClient, RateLimitError, load_gemini_keys
-from syntra.guards import RunBudgets
+from syntra.guards import RunBudgets, RunLimitReached, RunLimits
 from syntra.hitl import GateContext, HITLGateEngine
 from syntra.link_check import LinkChecker
 from syntra.observability import configure_structured_logging, format_run_replay
@@ -61,22 +63,61 @@ async def database_unavailable(_request: Request, exc: Exception) -> JSONRespons
     return JSONResponse(status_code=503, content={"detail": STORAGE_DOWN})
 
 
+@app.exception_handler(RunLimitReached)
+async def limit_reached(_request: Request, exc: RunLimitReached) -> JSONResponse:
+    detail = {
+        "minute": "Rate limit exceeded. Please wait before starting another run.",
+        "running": "Other runs are using every slot. Try again when one finishes. A run waiting for you stays waiting.",
+        "day": f"You have started {runs_per_day()} runs today, which is the limit. Try again tomorrow.",
+    }[exc.kind]
+    return JSONResponse(status_code=429, content={"detail": detail})
+
+
 @app.middleware("http")
-async def secret_scrubbing_middleware(request: Request, call_next):
+async def protect_responses(request: Request, call_next):
+    """API answers are private and pass a last filter for anything shaped like a secret."""
     response = await call_next(request)
-    content_type = response.headers.get("content-type", "")
-    if "application/json" in content_type and not request.url.path.endswith("/stream"):
-        chunks: list[bytes] = []
-        async for chunk in response.body_iterator:
-            chunks.append(chunk)
-        raw = b"".join(chunks).decode("utf-8", errors="ignore")
-        scrubbed = scrub_secrets_from_text(raw)
-        return Response(
-            content=scrubbed,
-            status_code=response.status_code,
-            media_type="application/json",
-        )
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+    if "application/json" in response.headers.get("content-type", "") and not request.url.path.endswith("/stream"):
+        body = b"".join([chunk async for chunk in response.body_iterator])
+        scrubbed = scrub_secrets_from_text(body.decode("utf-8", errors="ignore")).encode()
+        headers = {k: v for k, v in response.headers.items() if k.lower() != "content-length"}
+        return Response(content=scrubbed, status_code=response.status_code, headers=headers)
     return response
+
+
+class LimitBody:
+    """Refuses large requests while they arrive, whether or not they admit their size."""
+
+    def __init__(self, app: Any, max_bytes: int) -> None:
+        self.app, self.max_bytes = app, max_bytes
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        too_large = JSONResponse(status_code=413, content={"detail": "That request is too large."})
+        declared = dict(scope["headers"]).get(b"content-length", b"0")
+        if not declared.isdigit() or int(declared) > self.max_bytes:
+            return await too_large(scope, receive, send)
+        messages, size = [], 0
+        while True:
+            message = await receive()
+            messages.append(message)
+            size += len(message.get("body", b""))
+            if size > self.max_bytes:
+                return await too_large(scope, receive, send)
+            if message["type"] != "http.request" or not message.get("more_body"):
+                break
+
+        async def replay() -> Any:
+            return messages.pop(0) if messages else await receive()
+
+        await self.app(scope, replay, send)
+
+
+app.add_middleware(LimitBody, max_bytes=256 * 1024)
 
 
 STORAGE_DOWN = "Syntra can't reach its database, so nothing was started or saved. Try again in a moment."
@@ -110,6 +151,9 @@ class GateDecisionRequest(BaseModel):
     feedback: str = Field(default="", max_length=4000)
     rerun_from: str | None = Field(default=None, max_length=200)
     notes: str = Field(default="", max_length=4000)
+
+
+_reconnect = Lock()  # requests run in threads; only one may rebuild the runtime
 
 
 class SyntraRuntime:
@@ -194,8 +238,12 @@ class SyntraRuntime:
 
     def storage_ready(self) -> bool:
         """On a deployment, retry a lost database every few seconds. Nothing has run without it, so starting over is safe."""
-        if self.storage == "unavailable" and self.database_configured and time.monotonic() - self._connected_at > 10:
-            self.__init__()  # type: ignore[misc]
+        if self.storage == "unavailable" and self.database_configured and _reconnect.acquire(blocking=False):
+            try:
+                if self.storage == "unavailable" and time.monotonic() - self._connected_at > 10:
+                    self.__init__()  # type: ignore[misc]
+            finally:
+                _reconnect.release()
         return self.storage != "unavailable"
 
     def client_for(self, ai_mode: str | None, risk_profile: Literal["low", "high"] = "high") -> tuple[GeminiClient, Any, str] | None:
@@ -218,6 +266,20 @@ class SyntraRuntime:
                 run_id=run_id, event_type="run_failed", agent="orchestrator",
                 message="Closed: the server stopped while this run was working.",
             )
+
+    def limits(self) -> RunLimits:
+        return RunLimits(self.rate_limiter.max_requests, self.rate_limiter.max_concurrent, runs_per_day())
+
+    def track(self, run_id: str, task: asyncio.Task[Any]) -> None:
+        """Remember a run's task while it works; free its slot and forget it when it ends, however it ends."""
+
+        def done(_task: asyncio.Task[Any]) -> None:
+            self.free_slot(run_id)
+            if self._tasks.get(run_id) is task:
+                del self._tasks[run_id]
+
+        self._tasks[run_id] = task
+        task.add_done_callback(done)
 
     def hold_slot(self, run_id: str, client_key: str) -> bool | None:
         """True if a slot was taken, False if the run already has one, None if all are busy."""
@@ -337,7 +399,7 @@ runtime = SyntraRuntime()
 
 
 @app.get("/api/system/health")
-async def system_health() -> dict[str, Any]:
+def system_health() -> dict[str, Any]:
     """Collapsed system health: NEVER exposes key count, IDs, active slot, or cooldown timestamps."""
     if not auth_configured() or not runtime.storage_ready() or runtime.ai == "unavailable":
         return {"status": "blocked", "message": "This deployment is missing a service it needs, so runs can't start."}
@@ -355,12 +417,12 @@ async def system_health() -> dict[str, Any]:
 
 
 @app.get("/api/health")
-async def health() -> dict[str, Any]:
+def health() -> dict[str, Any]:
     # Backwards-compatible alias delegating to collapsed health
-    return await system_health()
+    return system_health()
 
 
-async def ready_user(user: dict[str, Any] = Depends(require_clerk_user)) -> dict[str, Any]:
+def ready_user(user: dict[str, Any] = Depends(require_clerk_user)) -> dict[str, Any]:
     """A signed-in user, on a server that can keep what they do."""
     if not runtime.storage_ready():
         raise HTTPException(status_code=503, detail=STORAGE_DOWN)
@@ -368,7 +430,7 @@ async def ready_user(user: dict[str, Any] = Depends(require_clerk_user)) -> dict
 
 
 @app.get("/api/system/mode")
-async def system_mode(_user: dict[str, Any] = Depends(require_clerk_user)) -> dict[str, Any]:
+def system_mode(_user: dict[str, Any] = Depends(require_clerk_user)) -> dict[str, Any]:
     """Whether answers are real or simulated, and whether runs are kept."""
     runtime.storage_ready()
     return {"ai": runtime.ai, "storage": runtime.storage}
@@ -398,7 +460,7 @@ def _load_flow(flow_id: str, user: dict[str, Any]) -> dict[str, Any]:
 
 
 @app.get("/api/workflows")
-async def list_workflows(user: dict[str, Any] = Depends(ready_user)) -> list[dict[str, str]]:
+def list_workflows(user: dict[str, Any] = Depends(ready_user)) -> list[dict[str, str]]:
     uid = user["sub"]
     shared = [
         {"workflow_id": s["session_id"], "role": s["role"], "owner": s["session_id"].removeprefix("user:")}
@@ -408,13 +470,13 @@ async def list_workflows(user: dict[str, Any] = Depends(ready_user)) -> list[dic
 
 
 @app.get("/api/flow")
-async def get_flow(workflow_id: str | None = Query(default=None, max_length=200), user: dict[str, Any] = Depends(ready_user)) -> dict[str, Any]:
+def get_flow(workflow_id: str | None = Query(default=None, max_length=200), user: dict[str, Any] = Depends(ready_user)) -> dict[str, Any]:
     flow_id, _role = _flow_access(workflow_id, user, need="view")
     return _load_flow(flow_id, user)
 
 
 @app.put("/api/flow")
-async def update_flow(flow: FlowDefinition, workflow_id: str | None = Query(default=None, max_length=200), user: dict[str, Any] = Depends(ready_user)) -> dict[str, Any]:
+def update_flow(flow: FlowDefinition, workflow_id: str | None = Query(default=None, max_length=200), user: dict[str, Any] = Depends(ready_user)) -> dict[str, Any]:
     flow_id, _role = _flow_access(workflow_id, user, need="edit")
     try:
         validate_flow(flow)
@@ -433,23 +495,25 @@ async def update_flow(flow: FlowDefinition, workflow_id: str | None = Query(defa
 
 
 @app.get("/api/flow/members")
-async def list_members(workflow_id: str | None = Query(default=None, max_length=200), user: dict[str, Any] = Depends(ready_user)) -> list[dict[str, str]]:
+def list_members(workflow_id: str | None = Query(default=None, max_length=200), user: dict[str, Any] = Depends(ready_user)) -> list[dict[str, str]]:
     flow_id, _role = _flow_access(workflow_id, user, need="view")
     return runtime.state_store.flow_members(flow_id)
 
 
 @app.put("/api/flow/members")
-async def set_member(member: MemberRequest, workflow_id: str | None = Query(default=None, max_length=200), user: dict[str, Any] = Depends(ready_user)) -> list[dict[str, str]]:
+def set_member(member: MemberRequest, workflow_id: str | None = Query(default=None, max_length=200), user: dict[str, Any] = Depends(ready_user)) -> list[dict[str, str]]:
     flow_id, _role = _flow_access(workflow_id, user, need="own")
     if member.user_id == user["sub"]:
         raise HTTPException(status_code=400, detail="You already own this workflow.")
+    if len(runtime.state_store.flow_members(flow_id)) >= 50:
+        raise HTTPException(status_code=400, detail="A workflow can be shared with 50 people at most.")
     runtime.state_store.own_flow(user["sub"])
     runtime.state_store.set_flow_member(flow_id, member.user_id, member.role, by=user["sub"])
     return runtime.state_store.flow_members(flow_id)
 
 
 @app.delete("/api/flow/members")
-async def remove_member(user_id: str = Query(max_length=64), workflow_id: str | None = Query(default=None, max_length=200), user: dict[str, Any] = Depends(ready_user)) -> dict[str, bool]:
+def remove_member(user_id: str = Query(max_length=64), workflow_id: str | None = Query(default=None, max_length=200), user: dict[str, Any] = Depends(ready_user)) -> dict[str, bool]:
     """The owner can remove anyone; a member can remove themself."""
     flow_id, _role = _flow_access(workflow_id, user, need="view" if user_id == user["sub"] else "own")
     runtime.state_store.set_flow_member(flow_id, user_id, None, by=user["sub"])
@@ -471,34 +535,36 @@ def _run_view(state: Any) -> dict[str, Any]:
 
 
 @app.get("/api/runs")
-async def list_runs(user: dict[str, Any] = Depends(ready_user)) -> list[dict[str, Any]]:
+def list_runs(user: dict[str, Any] = Depends(ready_user)) -> list[dict[str, Any]]:
     runtime.close_abandoned()
-    runs = runtime.state_store.list_runs(user_id=user.get("sub"))
-    return [_run_view(r) for r in runs]
+    return [{**r, "storage": runtime.storage} for r in runtime.state_store.run_summaries(user["sub"])]
 
 
 @app.get("/api/runs/{run_id}")
-async def get_run(run_id: str, user: dict[str, Any] = Depends(ready_user)) -> dict[str, Any]:
+def get_run(run_id: str, user: dict[str, Any] = Depends(ready_user)) -> dict[str, Any]:
     return _run_view(_get_owned_run_or_403(run_id, user))
 
 
 @app.get("/api/runs/{run_id}/decisions")
-async def get_run_decisions(run_id: str, user: dict[str, Any] = Depends(ready_user)) -> list[dict[str, Any]]:
+def get_run_decisions(run_id: str, user: dict[str, Any] = Depends(ready_user)) -> list[dict[str, Any]]:
     """The approval record: who decided what, and when. Read from the append-only table."""
     _get_owned_run_or_403(run_id, user)
     return runtime.state_store.list_decisions(run_id)
 
 
 @app.get("/api/runs/{run_id}/events")
-async def get_run_events(run_id: str, user: dict[str, Any] = Depends(ready_user)) -> list[dict[str, Any]]:
+def get_run_events(run_id: str, user: dict[str, Any] = Depends(ready_user)) -> list[dict[str, Any]]:
     _get_owned_run_or_403(run_id, user)
     return runtime.event_log.replay(run_id)
 
 
 @app.get("/api/runs/{run_id}/replay")
-async def replay_run(run_id: str, user: dict[str, Any] = Depends(ready_user)) -> dict[str, str]:
+def replay_run(run_id: str, user: dict[str, Any] = Depends(ready_user)) -> dict[str, str]:
     _get_owned_run_or_403(run_id, user)
     return {"run_id": run_id, "transcript": format_run_replay(runtime.event_log, run_id)}
+
+
+_rendering = asyncio.Semaphore(2)  # each report starts a browser
 
 
 @app.get("/api/runs/{run_id}/report.pdf")
@@ -507,10 +573,11 @@ async def download_run_report(
     type: Literal["results", "technical"] = "results",
     user: dict[str, Any] = Depends(ready_user),
 ) -> Response:
-    state = _get_owned_run_or_403(run_id, user).model_dump(mode="json")
-    state["decisions"] = runtime.state_store.list_decisions(run_id)
+    state = (await asyncio.to_thread(_get_owned_run_or_403, run_id, user)).model_dump(mode="json")
+    state["decisions"] = await asyncio.to_thread(runtime.state_store.list_decisions, run_id)
 
-    pdf_bytes = await asyncio.to_thread(render_run_pdf_bytes, state, report_type=type)
+    async with _rendering:
+        pdf_bytes = await asyncio.to_thread(render_run_pdf_bytes, state, report_type=type)
     suffix = "technical-trace" if type == "technical" else "results"
     return Response(
         content=pdf_bytes,
@@ -563,6 +630,7 @@ async def start_run(req: StartRunRequest, user: dict[str, Any] = Depends(ready_u
             flow_definition=flow_dict,
             ai_mode=ai_mode,
             workflow_id=flow_id,
+            limits=runtime.limits(),
             writer="orchestrator",
         )
         run_id = run_state.run_id
@@ -582,9 +650,7 @@ async def start_run(req: StartRunRequest, user: dict[str, Any] = Depends(ready_u
         runtime.state_store.update(run_id, writer="orchestrator", goal=cleaned_goal)
 
     task = asyncio.create_task(_runner())
-    # A done callback also fires for a task cancelled before it ever started.
-    task.add_done_callback(lambda _task: runtime.free_slot(run_id))
-    runtime._tasks[run_id] = task
+    runtime.track(run_id, task)
     if os.getenv("VERCEL") == "1":
         # Serverless functions freeze after response returns; wait for completion or HITL pause.
         await _wait_until_done_or_paused(task, run_id)
@@ -612,28 +678,8 @@ async def _wait_until_done_or_paused(task: asyncio.Task[Any], run_id: str) -> No
 
 
 @app.get("/api/gates")
-async def list_pending_gates(user: dict[str, Any] = Depends(ready_user)) -> list[dict[str, Any]]:
-    uid = user.get("sub")
-    owned: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
-    for gate in runtime.hitl.pending_gates():
-        try:
-            state = runtime.state_store.get(gate.run_id)
-        except KeyError:
-            continue
-        if state.user_id != uid:
-            continue
-        seen_ids.add(gate.gate_id)
-        owned.append(gate.model_dump(mode="json"))
-
-    # Also surface awaiting_hitl gates persisted in StateStore/Neon across stateless lambdas.
-    for state in runtime.state_store.list_runs(user_id=uid):
-        if state.status == "awaiting_hitl" and state.pending_gate:
-            gid = state.pending_gate.get("gate_id")
-            if gid and gid not in seen_ids:
-                seen_ids.add(gid)
-                owned.append(state.pending_gate)
-    return owned
+def list_pending_gates(user: dict[str, Any] = Depends(ready_user)) -> list[dict[str, Any]]:
+    return [s.pending_gate for s in runtime.state_store.waiting_runs(user["sub"]) if s.pending_gate]
 
 
 @app.post("/api/gates/{gate_id}/decision")
@@ -648,14 +694,7 @@ async def submit_gate_decision(gate_id: str, req: GateDecisionRequest, user: dic
 
     # Only the run's owner can decide. The stored run is the authority, not anything in the request.
     uid = user["sub"]
-    state = next(
-        (
-            s
-            for s in runtime.state_store.list_runs(user_id=uid)
-            if s.status == "awaiting_hitl" and (s.pending_gate or {}).get("gate_id") == gate_id
-        ),
-        None,
-    )
+    state = next(iter(runtime.state_store.waiting_runs(uid, gate_id)), None)
     if state is None:
         held = next((g.run_id for g in runtime.hitl.pending_gates() if g.gate_id == gate_id), None)
         if held is not None:
@@ -695,7 +734,10 @@ async def submit_gate_decision(gate_id: str, req: GateDecisionRequest, user: dic
 
     # Claim and record in one step, before acting: a gate is decided once, and never without a record.
     try:
-        claimed = runtime.state_store.claim_gate(run_id, gate_id, outcome.model_dump(mode="json"))
+        claimed = runtime.state_store.claim_gate(
+            run_id, gate_id, outcome.model_dump(mode="json"),
+            max_running=runtime.rate_limiter.max_concurrent if req.decision != "reject" else None,
+        )
     except BaseException:
         if took_slot:
             runtime.free_slot(run_id)
@@ -710,7 +752,9 @@ async def submit_gate_decision(gate_id: str, req: GateDecisionRequest, user: dic
     if runtime.hitl.deliver(outcome):
         if os.getenv("VERCEL") == "1":
             # The function freezes once it answers, so let the run get to its next stop first.
-            await _wait_until_done_or_paused(runtime._tasks[run_id], run_id)
+            task = runtime._tasks.get(run_id)
+            if task is not None:
+                await _wait_until_done_or_paused(task, run_id)
         return accepted
 
     # No waiter here (restart or another serverless instance): resume the saved run.
@@ -740,10 +784,12 @@ async def submit_gate_decision(gate_id: str, req: GateDecisionRequest, user: dic
     except BaseException:
         runtime.free_slot(run_id)
         raise
-    task.add_done_callback(lambda _task: runtime.free_slot(run_id))
-    runtime._tasks[run_id] = task
+    runtime.track(run_id, task)
     await _wait_until_done_or_paused(task, run_id)
     return accepted
+
+
+_streams: Counter[str] = Counter()
 
 
 @app.get("/api/events/stream")
@@ -751,7 +797,8 @@ async def stream_events(run_id: str | None = None, user: dict[str, Any] = Depend
     uid = user.get("sub")
     if run_id is not None:
         _get_owned_run_or_403(run_id, user)
-    queue = runtime.event_log.subscribe(run_id=run_id)
+    if _streams[uid] >= 3:
+        raise HTTPException(status_code=429, detail="Too many live streams are open for this account.")
 
     def _is_owned_event(entry_run_id: str) -> bool:
         if entry_run_id == "system_startup":
@@ -763,6 +810,8 @@ async def stream_events(run_id: str | None = None, user: dict[str, Any] = Depend
             return False
 
     async def event_gen():
+        _streams[uid] += 1
+        queue = runtime.event_log.subscribe(run_id=run_id)
         try:
             existing = (
                 runtime.event_log.get_by_run(run_id)
@@ -780,6 +829,9 @@ async def stream_events(run_id: str | None = None, user: dict[str, Any] = Depend
                 yield {"event": "syntra_event", "data": scrub_secrets_from_text(entry.model_dump_json())}
         finally:
             runtime.event_log.unsubscribe(queue)
+            _streams[uid] -= 1
+            if _streams[uid] <= 0:
+                del _streams[uid]
 
     return EventSourceResponse(event_gen())
 

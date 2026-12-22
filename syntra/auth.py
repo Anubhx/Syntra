@@ -113,7 +113,7 @@ def extract_bearer_token(request: Request) -> str | None:
     return None
 
 
-async def require_clerk_user(request: Request) -> dict[str, Any]:
+def require_clerk_user(request: Request) -> dict[str, Any]:
     """FastAPI dependency enforcing an authenticated Clerk user session."""
     token = extract_bearer_token(request)
     if not token:

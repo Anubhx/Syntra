@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from syntra.contracts import AgentMessage, RiskLevel, new_id, utc_now
+from syntra.guards import RunLimitReached, RunLimits
 
 if TYPE_CHECKING:
     from syntra.db import NeonDatabase
@@ -78,10 +79,6 @@ class StateStore:
         self._flow_lock = Lock()
         self._decisions: list[dict[str, Any]] = []
         self._members: dict[str, dict[str, str]] = {}
-        if self._db is not None:
-            for raw in self._db.list_runs():
-                state = RunState.model_validate(raw)
-                self._runs[state.run_id] = state
 
     def save_flow(
         self,
@@ -119,8 +116,10 @@ class StateStore:
         flow_definition: dict[str, Any] | None = None,
         ai_mode: Literal["live", "demo"] | None = None,
         workflow_id: str | None = None,
+        limits: RunLimits | None = None,
         writer: str = "orchestrator",
     ) -> RunState:
+        """With `limits`, raises RunLimitReached instead of creating a run the account has no room for."""
         self._assert_orchestrator(writer)
         state = RunState(
             run_id=run_id or new_id("run"),
@@ -131,9 +130,19 @@ class StateStore:
             ai_mode=ai_mode,
             workflow_id=workflow_id,
         )
-        self._runs[state.run_id] = state
         if self._db is not None:
-            self._db.upsert_run(state.model_dump(mode="json"))
+            raw = state.model_dump(mode="json")
+            if limits is not None:
+                self._db.admit_run(raw, limits)
+            else:
+                self._db.upsert_run(raw)
+        elif limits is not None:
+            # In one process the rate limiter covers the short windows; the day needs counting here.
+            since = utc_now() - timedelta(days=1)
+            if sum(r.user_id == user_id and r.created_at > since for r in self._runs.values()) >= limits.per_day:
+                raise RunLimitReached("day")
+        self._runs[state.run_id] = state
+        self._forget_finished()
         return state.model_copy(deep=True)
 
     def get(self, run_id: str) -> RunState:
@@ -144,6 +153,34 @@ class StateStore:
         if run_id not in self._runs:
             raise KeyError(f"Unknown run_id: {run_id}")
         return self._runs[run_id].model_copy(deep=True)
+
+    def _forget_finished(self, keep: int = 200) -> None:
+        """The database has every run; memory only needs the ones in use."""
+        if self._db is None or len(self._runs) <= keep:
+            return
+        done = [r for r, s in self._runs.items() if s.status not in ("pending", "running")]
+        for run_id in done[: len(self._runs) - keep]:
+            self._runs.pop(run_id, None)
+
+    def run_summaries(self, user_id: str) -> list[dict[str, Any]]:
+        """The user's newest runs, oldest first, with every run that waits for them included."""
+        if self._db is not None:
+            return self._db.run_summaries(user_id)
+        mine = [s for s in self._runs.values() if s.user_id == user_id]
+        mine.sort(key=lambda s: (s.status == "awaiting_hitl", s.created_at), reverse=True)
+        fields = {"run_id", "user_id", "goal", "status", "active_agent", "risk_level", "grounded", "stop_reason", "ai_mode", "workflow_id", "created_at", "updated_at"}
+        return [s.model_dump(include=fields) for s in sorted(mine[:100], key=lambda s: s.created_at)]
+
+    def waiting_runs(self, user_id: str, gate_id: str | None = None) -> list[RunState]:
+        if self._db is not None:
+            found = [RunState.model_validate(raw) for raw in self._db.waiting_runs(user_id, gate_id)]
+            self._runs.update({s.run_id: s for s in found})
+            return found
+        return [
+            s.model_copy(deep=True)
+            for s in self._runs.values()
+            if s.user_id == user_id and s.status == "awaiting_hitl" and gate_id in (None, (s.pending_gate or {}).get("gate_id"))
+        ]
 
     def fresh(self, run_id: str) -> RunState:
         """Like get, but asks the database first: another instance may have moved the run on."""
@@ -187,10 +224,12 @@ class StateStore:
             self.update(run_id, status="failed", active_agent=None, stop_reason=INTERRUPTED)
         return dead
 
-    def claim_gate(self, run_id: str, gate_id: str, outcome: dict[str, Any] | None = None) -> bool:
+    def claim_gate(
+        self, run_id: str, gate_id: str, outcome: dict[str, Any] | None = None, *, max_running: int | None = None
+    ) -> bool:
         """Atomically take a pending gate and write its approval record. Only one caller ever wins."""
         if self._db is not None:
-            raw = self._db.claim_gate(run_id, gate_id, outcome)
+            raw = self._db.claim_gate(run_id, gate_id, outcome, max_running=max_running)
             if raw is None:
                 return False
             self._runs[run_id] = RunState.model_validate(raw)

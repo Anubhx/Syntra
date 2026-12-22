@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from collections import deque
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 AgentRegistryType = Literal["planner", "researcher", "reviewer", "executor"]
 
@@ -49,6 +50,13 @@ class FlowNode(BaseModel):
     manual_checkpoint: bool = False
     config: dict[str, Any] = Field(default_factory=dict)
 
+    @field_validator("config")
+    @classmethod
+    def small_config(cls, value: dict[str, Any]) -> dict[str, Any]:
+        if len(json.dumps(value)) > 2000:
+            raise ValueError("Step settings are too large.")
+        return value
+
 
 class FlowEdge(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -62,8 +70,8 @@ class FlowDefinition(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     version: int = Field(default=1, ge=1)
-    nodes: list[FlowNode] = Field(..., min_length=1)
-    edges: list[FlowEdge] = Field(default_factory=list)
+    nodes: list[FlowNode] = Field(..., min_length=1, max_length=12)  # a run has 12 steps at most
+    edges: list[FlowEdge] = Field(default_factory=list, max_length=60)
 
 
 def default_flow_definition() -> FlowDefinition:

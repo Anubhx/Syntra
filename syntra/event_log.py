@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from datetime import datetime
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal
@@ -60,9 +61,10 @@ class EventLog:
     def __init__(self, *, db: "NeonDatabase | None" = None) -> None:
         self._db = db
         self._lock = Lock()
-        self._events: list[EventEntry] = []
-        self._seq_by_run: dict[str, int] = db.get_max_seq_by_run() if db is not None else {}
-        self._subscribers: list[tuple[str | None, asyncio.Queue[EventEntry]]] = []
+        # With a database this is only a short tail for live streams; without one it is the whole log.
+        self._events: deque[EventEntry] = deque(maxlen=1000 if db is not None else None)
+        self._seq_by_run: dict[str, int] = {}
+        self._subscribers: list[tuple[str | None, asyncio.Queue[EventEntry], asyncio.AbstractEventLoop | None]] = []
 
     def append(
         self,
@@ -73,30 +75,38 @@ class EventLog:
         agent: str | None = None,
         data: dict[str, Any] | None = None,
     ) -> EventEntry:
+        entry = EventEntry(
+            seq=1,
+            run_id=run_id,
+            event_type=event_type,
+            agent=agent,
+            message=scrub_secrets_from_text(message),
+            data=scrub_obj(dict(data or {})),
+        )
+        stored = self._db.insert_event(entry.model_dump(mode="json")) if self._db is not None else None
         with self._lock:
-            seq = self._seq_by_run.get(run_id, 0) + 1
-            self._seq_by_run[run_id] = seq
-            entry = EventEntry(
-                seq=seq,
-                run_id=run_id,
-                event_type=event_type,
-                agent=agent,
-                message=scrub_secrets_from_text(message),
-                data=scrub_obj(dict(data or {})),
-            )
+            if stored is None:
+                stored = self._seq_by_run[run_id] = self._seq_by_run.get(run_id, 0) + 1
+            entry = entry.model_copy(update={"seq": stored})
             self._events.append(entry)
             subscribers = list(self._subscribers)
 
-        if self._db is not None:
-            self._db.insert_event(entry.model_dump(mode="json"))
-
-        for target_run_id, queue in subscribers:
+        for target_run_id, queue, loop in subscribers:
             if target_run_id is None or target_run_id == run_id:
-                try:
-                    queue.put_nowait(entry)
-                except asyncio.QueueFull:
-                    pass
+                self._offer(queue, loop, entry)
         return entry
+
+    @staticmethod
+    def _offer(queue: asyncio.Queue[EventEntry], loop: asyncio.AbstractEventLoop | None, entry: EventEntry) -> None:
+        def put() -> None:
+            if not queue.full():
+                queue.put_nowait(entry)
+
+        # Requests run in worker threads, and asyncio queues may only be touched from their own loop.
+        if loop is None:
+            put()
+        elif not loop.is_closed():
+            loop.call_soon_threadsafe(put)
 
     def get_by_run(
         self,
@@ -127,13 +137,17 @@ class EventLog:
 
     def subscribe(self, run_id: str | None = None, maxsize: int = 256) -> asyncio.Queue[EventEntry]:
         queue: asyncio.Queue[EventEntry] = asyncio.Queue(maxsize=maxsize)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
         with self._lock:
-            self._subscribers.append((run_id, queue))
+            self._subscribers.append((run_id, queue, loop))
         return queue
 
     def unsubscribe(self, queue: asyncio.Queue[EventEntry]) -> None:
         with self._lock:
-            self._subscribers = [(rid, q) for rid, q in self._subscribers if q is not queue]
+            self._subscribers = [s for s in self._subscribers if s[1] is not queue]
 
     def replay(self, run_id: str) -> list[dict[str, Any]]:
         """Return ordered serializable trace for debugging/replay."""

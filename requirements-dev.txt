@@ -1,4 +1,6 @@
 # Everything the tests and the demo recorder need. The app itself only needs requirements.txt.
 -r requirements.txt
+pytest==9.2.0
+pytest-asyncio==1.5.0
 # Renders PDF reports. Without it (as on Vercel) reports fall back to plain text.
-playwright>=1.55
+playwright==1.66.1

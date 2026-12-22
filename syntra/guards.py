@@ -4,9 +4,27 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import dataclass
 from typing import Awaitable, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field
+
+
+class RunLimitReached(RuntimeError):
+    """This account can't start or resume work right now. `kind` is "minute", "running" or "day"."""
+
+    def __init__(self, kind: str) -> None:
+        self.kind = kind
+        super().__init__(kind)
+
+
+@dataclass(frozen=True)
+class RunLimits:
+    """What one account may do. Counted from stored runs, so it holds however many servers there are."""
+
+    per_minute: int = 8
+    running: int = 3
+    per_day: int = 50
 
 
 class BudgetExceeded(RuntimeError):
