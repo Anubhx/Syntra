@@ -218,6 +218,29 @@ class NeonDatabase:
 
         self._execute(_op)
 
+    def claim_gate(self, run_id: str, gate_id: str) -> dict[str, Any] | None:
+        """Flip a run from awaiting_hitl to running; returns None if another caller got there first."""
+
+        def _op(conn: psycopg.Connection[dict[str, Any]]) -> dict[str, Any] | None:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE syntra_runs
+                    SET status = 'running',
+                        state_json = state_json || '{"status": "running", "pending_gate": null}'::jsonb,
+                        updated_at = NOW()
+                    WHERE run_id = %s
+                      AND status = 'awaiting_hitl'
+                      AND state_json->'pending_gate'->>'gate_id' = %s
+                    RETURNING state_json
+                    """,
+                    (run_id, gate_id),
+                )
+                row = cur.fetchone()
+                return row["state_json"] if row else None
+
+        return self._execute(_op)
+
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         def _op(conn: psycopg.Connection[dict[str, Any]]) -> dict[str, Any] | None:
             with conn.cursor() as cur:
@@ -238,7 +261,7 @@ class NeonDatabase:
                         """
                         SELECT state_json FROM syntra_runs
                         WHERE user_id = %s
-                        ORDER BY created_at ASC
+                        ORDER BY created_at DESC
                         LIMIT %s
                         """,
                         (user_id, limit),
@@ -247,12 +270,13 @@ class NeonDatabase:
                     cur.execute(
                         """
                         SELECT state_json FROM syntra_runs
-                        ORDER BY created_at ASC
+                        ORDER BY created_at DESC
                         LIMIT %s
                         """,
                         (limit,),
                     )
-                return [row["state_json"] for row in cur.fetchall()]
+                # Newest `limit` rows, returned oldest first.
+                return [row["state_json"] for row in cur.fetchall()][::-1]
 
         return self._execute(_op)
 
@@ -307,22 +331,32 @@ class NeonDatabase:
 
         return self._execute(_op)
 
-    def upsert_flow(self, session_id: str, flow_dict: dict[str, Any]) -> None:
-        def _op(conn: psycopg.Connection[dict[str, Any]]) -> None:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    INSERT INTO syntra_flows (session_id, version, definition, updated_at)
-                    VALUES (%s, %s, %s, NOW())
-                    ON CONFLICT (session_id) DO UPDATE SET
-                        version = EXCLUDED.version,
-                        definition = EXCLUDED.definition,
-                        updated_at = NOW()
-                    """,
-                    (session_id, int(flow_dict.get("version", 1)), Jsonb(flow_dict)),
-                )
+    def save_flow(self, session_id: str, flow_dict: dict[str, Any], *, base_version: int | None) -> bool:
+        """Write only if the stored version is still `base_version` (None: not stored yet)."""
 
-        self._execute(_op)
+        def _op(conn: psycopg.Connection[dict[str, Any]]) -> bool:
+            with conn.cursor() as cur:
+                if base_version is None:
+                    cur.execute(
+                        """
+                        INSERT INTO syntra_flows (session_id, version, definition, updated_at)
+                        VALUES (%s, %s, %s, NOW())
+                        ON CONFLICT (session_id) DO NOTHING
+                        """,
+                        (session_id, flow_dict["version"], Jsonb(flow_dict)),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        UPDATE syntra_flows
+                        SET version = %s, definition = %s, updated_at = NOW()
+                        WHERE session_id = %s AND version = %s
+                        """,
+                        (flow_dict["version"], Jsonb(flow_dict), session_id, base_version),
+                    )
+                return cur.rowcount == 1
+
+        return self._execute(_op)
 
     def get_flow(self, session_id: str) -> dict[str, Any] | None:
         def _op(conn: psycopg.Connection[dict[str, Any]]) -> dict[str, Any] | None:

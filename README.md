@@ -45,7 +45,7 @@ flowchart LR
 | Orchestrator | `syntra/orchestrator.py` | Routes messages `Planner -> Researcher -> Reviewer -> HITL -> Executor` and records every handoff. |
 | HITL Gate Engine | `syntra/hitl.py`, `config/hitl_gates.yaml` | Risk-tier policy (`low: auto`, `medium: gate`, `high: gate`); pauses only the affected run for `approve`, `reject`, or `edit`. |
 | Cost & Observability | `syntra/cost.py`, `syntra/observability.py` | Per-agent token/call tracking, structured JSON logging, and replay transcript formatter. |
-| API & Web UI | `syntra/api.py`, `ui/` | FastAPI SSE backend + React/Vite single-hue control plane (`--hue: 214`). |
+| API & Web UI | `syntra/api.py`, `ui/` | FastAPI backend + React/Vite/TypeScript app: runs, approval gate, evidence, activity log, workflow editor. The UI polls with a Clerk bearer token. |
 
 ## Setup & Running Locally
 
@@ -82,6 +82,7 @@ python3 -m venv .venv
 ```bash
 cd ui
 npm install
+npm run typecheck
 npm test
 npm run build
 ```

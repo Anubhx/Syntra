@@ -109,7 +109,9 @@ class Orchestrator:
         flow: FlowDefinition | None = None,
         hitl_responder: Any | None = None,
         untrusted_flagged: bool = False,
+        resume_outcome: Any | None = None,
     ) -> RunState:
+        """Walk the flow. With `resume_outcome`, continue a saved run from its gate decision."""
         active_flow = flow or default_flow_definition()
         topo_order = validate_flow(active_flow)
         node_map = {n.id: n for n in active_flow.nodes}
@@ -128,19 +130,21 @@ class Orchestrator:
                 writer="orchestrator",
             )
 
-        self.event_log.append(
-            run_id=rid,
-            event_type="run_started",
-            agent="orchestrator",
-            message=f"Run started for goal: {goal}",
-            data={
-                "goal": goal,
-                "budgets": self.budgets.model_dump(),
-                "flow_version": active_flow.version,
-                "execution_order": topo_order,
-                "untrusted_flagged": untrusted_flagged,
-            },
-        )
+        saved = self.state_store.get(rid) if resume_outcome is not None else None
+        if saved is None:
+            self.event_log.append(
+                run_id=rid,
+                event_type="run_started",
+                agent="orchestrator",
+                message=f"Run started for goal: {goal}",
+                data={
+                    "goal": goal,
+                    "budgets": self.budgets.model_dump(),
+                    "flow_version": active_flow.version,
+                    "execution_order": topo_order,
+                    "untrusted_flagged": untrusted_flagged,
+                },
+            )
 
         plan_payload: dict[str, Any] = {"goal": goal, "steps": [], "assumptions": [], "overall_risk_level": "low"}
         research_payload: dict[str, Any] = {"findings": [], "open_questions": [], "tool_calls_used": 0}
@@ -157,6 +161,47 @@ class Orchestrator:
 
         try:
             idx = 0
+            if saved is not None:
+                ctx = resume_outcome.context
+                node_id = ctx.node_id or next(n.id for n in active_flow.nodes if n.agent_type == "reviewer")
+                idx = topo_order.index(node_id)
+                plan_payload = saved.plan or plan_payload
+                research_payload = saved.research or research_payload
+                raw_evidence = saved.raw_evidence
+                is_grounded = saved.grounded
+                verification_summary = saved.verification
+                final_risk = (saved.review or {}).get("risk_level", ctx.risk_level)
+                action_to_execute = (saved.review or {}).get("proposed_action", ctx.proposed_action)
+                last_msg_id = saved.messages[-1].id if saved.messages else None
+                revisions = list(saved.revisions)
+                revision_num = len(revisions) + 1
+                guard.steps_used = saved.steps_taken
+                guard.tool_calls = dict(saved.tool_calls_by_agent)
+                for rev in revisions:
+                    target = rev["rerun_from"]
+                    guard.reruns_by_node[target] = guard.reruns_by_node.get(target, 0) + 1
+                for nid in topo_order[: idx + 1]:
+                    for message in saved.messages:
+                        if message.from_agent == node_map[nid].agent_type:
+                            latest_msg_by_node[nid] = message.id
+
+                last_msg_id = self._record_decision(
+                    rid, resume_outcome, ctx.proposed_action, ctx.risk_level, last_msg_id
+                )
+                if resume_outcome.decision == "reject":
+                    return self._finish_rejected(rid, resume_outcome)
+                if resume_outcome.decision == "edit":
+                    action_to_execute = resume_outcome.edited_action
+                if resume_outcome.decision == "send_back":
+                    idx, revision = self._send_back(
+                        rid, resume_outcome, node_id, idx, topo_order, guard,
+                        latest_msg_by_node, feedback_by_node, revisions, revision_num,
+                    )
+                    revision_num = revision
+                else:
+                    idx += 1
+                    self.state_store.update(rid, writer="orchestrator", status="running", pending_gate=None)
+
             while idx < len(topo_order):
                 node_id = topo_order[idx]
                 node = node_map[node_id]
@@ -333,84 +378,37 @@ class Orchestrator:
                 # Gate evaluation: automatic (on reviewer) OR user-placed manual_checkpoint on ANY node
                 if self.hitl_engine is not None and (node.agent_type == "reviewer" or node.manual_checkpoint):
                     upstream = topo_order[: idx + 1]
+                    budget_state = guard.snapshot()
+                    guard.pause()
                     gate_outcome = await self.hitl_engine.evaluate(
                         run_id=rid,
                         risk_level=node_risk,
                         proposed_action=node_proposed_action,
                         reasoning=node_reasoning,
-                        budget_state=guard.snapshot(),
+                        budget_state=budget_state,
                         reviewer_requires_hitl=reviewer_requires_hitl,
                         force_gate=bool(node.manual_checkpoint),
                         node_id=node_id,
                         upstream_nodes=upstream,
                         responder=hitl_responder,
                     )
+                    guard.resume()
                     if gate_outcome.decision != "auto_pass":
-                        decision_msg = AgentMessage(
-                            from_agent="orchestrator",
-                            to_agent="executor" if gate_outcome.decision in ("approve", "edit") else "orchestrator",
-                            type="gate_decision",
-                            payload=GateDecisionPayload(
-                                gate_id=gate_outcome.gate_id,
-                                decision="reject" if gate_outcome.decision == "send_back" else gate_outcome.decision,
-                                decided_by=gate_outcome.decided_by,
-                                proposed_action=node_proposed_action,
-                                edited_action=gate_outcome.edited_action,
-                                notes=gate_outcome.notes or gate_outcome.feedback,
-                            ).model_dump(),
-                            reasoning=gate_outcome.feedback or gate_outcome.notes or f"HITL gate outcome: {gate_outcome.decision}",
-                            risk_level=node_risk,
-                            parent_id=last_msg_id,
+                        last_msg_id = self._record_decision(
+                            rid, gate_outcome, node_proposed_action, node_risk, last_msg_id
                         )
-                        self._record_handoff(rid, decision_msg)
-                        last_msg_id = decision_msg.id
 
                     if gate_outcome.decision == "reject":
-                        self.event_log.append(
-                            run_id=rid,
-                            event_type="run_rejected",
-                            agent="orchestrator",
-                            message=f"Run rejected at HITL gate by {gate_outcome.decided_by}",
-                            data={"gate_id": gate_outcome.gate_id, "notes": gate_outcome.notes},
-                        )
-                        return self.state_store.update(
-                            rid,
-                            writer="orchestrator",
-                            status="rejected",
-                            active_agent=None,
-                            pending_gate=None,
-                            stop_reason=gate_outcome.notes or "Rejected by human operator",
-                        )
+                        return self._finish_rejected(rid, gate_outcome)
 
                     if gate_outcome.decision == "edit" and gate_outcome.edited_action:
                         action_to_execute = gate_outcome.edited_action
 
                     if gate_outcome.decision == "send_back":
-                        target_id = gate_outcome.rerun_from or node_id
-                        if target_id not in topo_order:
-                            target_id = node_id
-                        guard.consume_rerun(target_id)
-                        target_idx = topo_order.index(target_id)
-                        superseded_nodes = topo_order[target_idx : idx + 1]
-                        self._mark_superseded(rid, superseded_nodes, latest_msg_by_node, gate_outcome.feedback)
-                        revision_num += 1
-                        revisions.append(
-                            {
-                                "revision": revision_num,
-                                "sent_back_from": node_id,
-                                "rerun_from": target_id,
-                                "feedback": gate_outcome.feedback,
-                            }
+                        idx, revision_num = self._send_back(
+                            rid, gate_outcome, node_id, idx, topo_order, guard,
+                            latest_msg_by_node, feedback_by_node, revisions, revision_num,
                         )
-                        feedback_by_node[target_id] = gate_outcome.feedback
-                        self.state_store.update(
-                            rid,
-                            writer="orchestrator",
-                            revisions=list(revisions),
-                            status="running",
-                            pending_gate=None,
-                        )
-                        idx = target_idx
                         continue
 
                 idx += 1
@@ -479,6 +477,84 @@ class Orchestrator:
                 active_agent=None,
                 stop_reason=safe_err,
             )
+
+    def _record_decision(
+        self, run_id: str, outcome: Any, proposed_action: str, risk: str, parent_id: str | None
+    ) -> str:
+        message = AgentMessage(
+            from_agent="orchestrator",
+            to_agent="executor" if outcome.decision in ("approve", "edit") else "orchestrator",
+            type="gate_decision",
+            payload=GateDecisionPayload(
+                gate_id=outcome.gate_id,
+                decision="reject" if outcome.decision == "send_back" else outcome.decision,
+                decided_by=outcome.decided_by,
+                proposed_action=proposed_action,
+                edited_action=outcome.edited_action,
+                notes=outcome.notes or outcome.feedback,
+            ).model_dump(),
+            reasoning=outcome.feedback or outcome.notes or f"HITL gate outcome: {outcome.decision}",
+            risk_level=risk,
+            parent_id=parent_id,
+        )
+        self._record_handoff(run_id, message)
+        return message.id
+
+    def _finish_rejected(self, run_id: str, outcome: Any) -> RunState:
+        self.event_log.append(
+            run_id=run_id,
+            event_type="run_rejected",
+            agent="orchestrator",
+            message=f"Run rejected at HITL gate by {outcome.decided_by}",
+            data={"gate_id": outcome.gate_id, "notes": outcome.notes},
+        )
+        return self.state_store.update(
+            run_id,
+            writer="orchestrator",
+            status="rejected",
+            active_agent=None,
+            pending_gate=None,
+            stop_reason=outcome.notes or "Rejected by human operator",
+        )
+
+    def _send_back(
+        self,
+        run_id: str,
+        outcome: Any,
+        node_id: str,
+        idx: int,
+        topo_order: list[str],
+        guard: BudgetGuard,
+        latest_msg_by_node: dict[str, str],
+        feedback_by_node: dict[str, str],
+        revisions: list[dict[str, Any]],
+        revision_num: int,
+    ) -> tuple[int, int]:
+        """Record a revision and return the node index to rerun from."""
+        target_id = outcome.rerun_from or node_id
+        if target_id not in topo_order:
+            target_id = node_id
+        guard.consume_rerun(target_id)
+        target_idx = topo_order.index(target_id)
+        self._mark_superseded(run_id, topo_order[target_idx : idx + 1], latest_msg_by_node, outcome.feedback)
+        revision_num += 1
+        revisions.append(
+            {
+                "revision": revision_num,
+                "sent_back_from": node_id,
+                "rerun_from": target_id,
+                "feedback": outcome.feedback,
+            }
+        )
+        feedback_by_node[target_id] = outcome.feedback
+        self.state_store.update(
+            run_id,
+            writer="orchestrator",
+            revisions=list(revisions),
+            status="running",
+            pending_gate=None,
+        )
+        return target_idx, revision_num
 
     def _finish_degraded(self, run_id: str, reason: str) -> RunState:
         return self.state_store.update(

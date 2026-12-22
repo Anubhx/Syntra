@@ -22,7 +22,7 @@ from syntra.db import NeonDatabase, load_database_url, load_unpooled_database_ur
 from syntra.event_log import EventLog
 from syntra.flow import FlowDefinition, FlowValidationError, default_flow_definition, validate_flow
 from syntra.gemini_client import GeminiClient, RateLimitError, load_gemini_keys
-from syntra.hitl import HITLGateEngine
+from syntra.hitl import GateContext, HITLGateEngine
 from syntra.observability import configure_structured_logging, format_run_replay
 from syntra.orchestrator import Orchestrator
 from syntra.pdf_report import render_run_pdf_bytes
@@ -34,7 +34,7 @@ from syntra.security import (
     validate_user_goal,
     wrap_untrusted_data,
 )
-from syntra.state import StateStore
+from syntra.state import FlowConflict, StateStore
 from syntra.verification import ClaimVerifier
 
 configure_structured_logging(os.getenv("SYNTRA_LOG_LEVEL", "INFO"))
@@ -109,6 +109,9 @@ class SyntraRuntime:
         self.verifier = ClaimVerifier(event_log=self.event_log, annotate_unverified=True)
         self.search_tool = SearchTool(event_log=self.event_log)
         self.rate_limiter = ExecutionRateLimiter()
+        # run_id -> user, for every run that is executing right now. Waiting runs are not in here.
+        self._slots: dict[str, str] = {}
+        self.hitl.on_pause = self.free_slot
         self.tavily_configured = bool(load_tavily_key())
         self.event_log.append(
             run_id="system_startup",
@@ -121,11 +124,14 @@ class SyntraRuntime:
 
         # Initialize default versioned FlowDefinition per session only if not already persisted
         if self.state_store.get_flow("default") is None:
-            self.state_store.set_flow(
-                "default",
-                default_flow_definition().model_dump(mode="json"),
-                writer="orchestrator",
-            )
+            try:
+                self.state_store.save_flow(
+                    "default",
+                    default_flow_definition().model_dump(mode="json"),
+                    base_version=None,
+                )
+            except FlowConflict:
+                pass  # another instance created it first
 
         real_keys = load_gemini_keys()
         if real_keys:
@@ -136,6 +142,20 @@ class SyntraRuntime:
             self.live_client = None
 
         self.demo_client = self._build_demo_client(risk_profile="high")
+
+    def hold_slot(self, run_id: str, client_key: str) -> bool | None:
+        """True if a slot was taken, False if the run already has one, None if all are busy."""
+        if run_id in self._slots:
+            return False
+        if not self.rate_limiter.try_hold(client_key):
+            return None
+        self._slots[run_id] = client_key
+        return True
+
+    def free_slot(self, run_id: str) -> None:
+        client_key = self._slots.pop(run_id, None)
+        if client_key is not None:
+            self.rate_limiter.release(client_key)
 
     def _build_demo_client(self, *, risk_profile: Literal["low", "high"] = "high") -> GeminiClient:
         rotated_once = [False]
@@ -276,11 +296,20 @@ async def update_flow(flow: FlowDefinition, session_id: str = "default", _user: 
         validate_flow(flow)
     except FlowValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return runtime.state_store.set_flow(
-        session_id,
-        flow.model_dump(mode="json"),
-        writer="orchestrator",
-    )
+    if "version" not in flow.model_fields_set:
+        raise HTTPException(status_code=400, detail="Send the version of the workflow you edited.")
+    exists = runtime.state_store.get_flow(session_id) is not None
+    try:
+        return runtime.state_store.save_flow(
+            session_id,
+            flow.model_dump(mode="json"),
+            base_version=flow.version if exists else None,
+        )
+    except FlowConflict:
+        raise HTTPException(
+            status_code=409,
+            detail="Someone else saved this workflow after you opened it. Your changes were not saved.",
+        ) from None
 
 
 def _get_owned_run_or_403(run_id: str, user: dict[str, Any]):
@@ -349,56 +378,56 @@ async def start_run(req: StartRunRequest, request: Request, user: dict[str, Any]
         runtime.rate_limiter.release(client_ip)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    flagged, _hits = detect_prompt_injection(cleaned_goal)
-    delimited_goal = wrap_untrusted_data("user_input", cleaned_goal)
+    try:
+        flagged, _hits = detect_prompt_injection(cleaned_goal)
+        delimited_goal = wrap_untrusted_data("user_input", cleaned_goal)
 
-    use_live = (
-        (req.mode == "live" and runtime.live_client is not None)
-        or (req.mode == "auto" and runtime.live_client is not None)
-    )
-    client = runtime.live_client if (use_live and runtime.live_client is not None) else runtime._build_demo_client(risk_profile=req.risk_profile)
+        use_live = (
+            (req.mode == "live" and runtime.live_client is not None)
+            or (req.mode == "auto" and runtime.live_client is not None)
+        )
+        client = runtime.live_client if (use_live and runtime.live_client is not None) else runtime._build_demo_client(risk_profile=req.risk_profile)
 
-    flow_dict = runtime.state_store.get_flow("default") or default_flow_definition().model_dump(mode="json")
-    active_flow = FlowDefinition.model_validate(flow_dict)
+        flow_dict = runtime.state_store.get_flow("default") or default_flow_definition().model_dump(mode="json")
+        active_flow = FlowDefinition.model_validate(flow_dict)
 
-    orch = Orchestrator(
-        client,
-        event_log=runtime.event_log,
-        state_store=runtime.state_store,
-        hitl_engine=runtime.hitl,
-        verifier=runtime.verifier,
-        search_tool=runtime.search_tool,
-    )
-    run_state = runtime.state_store.create_run(
-        cleaned_goal,
-        user_id=user.get("sub"),
-        flow_definition=flow_dict,
-        writer="orchestrator",
-    )
-    run_id = run_state.run_id
+        orch = Orchestrator(
+            client,
+            event_log=runtime.event_log,
+            state_store=runtime.state_store,
+            hitl_engine=runtime.hitl,
+            verifier=runtime.verifier,
+            search_tool=runtime.search_tool,
+        )
+        run_state = runtime.state_store.create_run(
+            cleaned_goal,
+            user_id=user.get("sub"),
+            flow_definition=flow_dict,
+            writer="orchestrator",
+        )
+        run_id = run_state.run_id
+    except BaseException:
+        runtime.rate_limiter.release(client_ip)
+        raise
+    runtime._slots[run_id] = client_ip
 
     async def _runner() -> None:
-        try:
-            await orch.run(
-                delimited_goal,
-                run_id=run_id,
-                flow=active_flow,
-                untrusted_flagged=flagged,
-            )
-            # Restore clean human-readable goal text for display/reports
-            runtime.state_store.update(run_id, writer="orchestrator", goal=cleaned_goal)
-        finally:
-            runtime.rate_limiter.release(client_ip)
+        await orch.run(
+            delimited_goal,
+            run_id=run_id,
+            flow=active_flow,
+            untrusted_flagged=flagged,
+        )
+        # Restore clean human-readable goal text for display/reports
+        runtime.state_store.update(run_id, writer="orchestrator", goal=cleaned_goal)
 
     task = asyncio.create_task(_runner())
+    # A done callback also fires for a task cancelled before it ever started.
+    task.add_done_callback(lambda _task: runtime.free_slot(run_id))
     runtime._tasks[run_id] = task
     if os.getenv("VERCEL") == "1":
         # Serverless functions freeze after response returns; wait for completion or HITL pause.
-        while not task.done():
-            cur = runtime.state_store.get(run_id)
-            if cur.status == "awaiting_hitl":
-                break
-            await asyncio.sleep(0.05)
+        await _wait_until_done_or_paused(task, run_id)
         cur = runtime.state_store.get(run_id)
         return {
             "run_id": run_id,
@@ -410,6 +439,14 @@ async def start_run(req: StartRunRequest, request: Request, user: dict[str, Any]
         "status": "started",
         "untrusted_flagged": flagged,
     }
+
+
+async def _wait_until_done_or_paused(task: asyncio.Task[Any], run_id: str) -> None:
+    while not task.done():
+        if runtime.state_store.get(run_id).status == "awaiting_hitl":
+            return
+        await asyncio.sleep(0.05)
+    task.result()
 
 
 @app.get("/api/gates")
@@ -439,112 +476,84 @@ async def list_pending_gates(user: dict[str, Any] = Depends(require_clerk_user))
 
 @app.post("/api/gates/{gate_id}/decision")
 async def submit_gate_decision(gate_id: str, req: GateDecisionRequest, user: dict[str, Any] = Depends(require_clerk_user)) -> dict[str, Any]:
-    for gate in runtime.hitl.pending_gates():
-        if gate.gate_id == gate_id:
-            _get_owned_run_or_403(gate.run_id, user)
-            break
-    try:
-        ok = runtime.hitl.submit_decision(
-            gate_id=gate_id,
-            decision=req.decision,
-            decided_by=req.decided_by,
-            edited_action=req.edited_action,
-            feedback=req.feedback,
-            rerun_from=req.rerun_from,
-            notes=req.notes,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if ok:
-        return {"gate_id": gate_id, "accepted": True, "decision": req.decision}
-
-    # Stateless fallback (Vercel): resume persisted awaiting_hitl run from Neon/StateStore
-    uid = user.get("sub")
-    target_state = None
-    for s in runtime.state_store.list_runs(user_id=uid):
-        if s.status == "awaiting_hitl" and (s.pending_gate or {}).get("gate_id") == gate_id:
-            target_state = s
-            break
-    if target_state is None or not target_state.pending_gate:
-        raise HTTPException(status_code=404, detail=f"Gate {gate_id} is not pending or already decided.")
-
-    gate_ctx = target_state.pending_gate
     if req.decision == "edit" and not (req.edited_action and req.edited_action.strip()):
         raise HTTPException(status_code=400, detail="edited_action must be non-empty when decision='edit'.")
+    if req.decision == "send_back" and not req.feedback.strip():
+        raise HTTPException(status_code=400, detail="feedback is mandatory when decision='send_back'.")
 
-    runtime.event_log.append(
-        run_id=target_state.run_id,
-        event_type="hitl_gate_decision",
-        agent="orchestrator",
-        message=f"HITL gate decided '{req.decision}' by {req.decided_by}",
-        data={
-            "gate_id": gate_id,
-            "run_id": target_state.run_id,
-            "decision": req.decision,
-            "decided_by": req.decided_by,
-            "edited_action": req.edited_action,
-            "notes": req.notes,
-            "context": gate_ctx,
-        },
-    )
-    if req.decision == "reject":
-        runtime.event_log.append(
-            run_id=target_state.run_id,
-            event_type="run_rejected",
-            agent="orchestrator",
-            message=f"Run rejected at HITL gate: {req.notes or 'Rejected by operator'}",
-            data={"gate_id": gate_id},
-        )
-        runtime.state_store.update(
-            target_state.run_id,
-            writer="orchestrator",
-            status="rejected",
-            active_agent=None,
-            pending_gate=None,
-            stop_reason=req.notes or "Rejected by operator",
-        )
-        return {"gate_id": gate_id, "accepted": True, "decision": req.decision}
+    # A waiter on this instance knows its run; otherwise look for the gate in persisted state.
+    uid = user.get("sub")
+    run_id = next((g.run_id for g in runtime.hitl.pending_gates() if g.gate_id == gate_id), None)
+    if run_id is not None:
+        _get_owned_run_or_403(run_id, user)
+    gate_ctx: dict[str, Any] | None = None
+    for s in runtime.state_store.list_runs(user_id=uid):
+        if s.status == "awaiting_hitl" and (s.pending_gate or {}).get("gate_id") == gate_id:
+            run_id, gate_ctx = s.run_id, s.pending_gate
+            break
+    if run_id is None:
+        raise HTTPException(status_code=404, detail=f"Gate {gate_id} is not pending or already decided.")
 
-    action_text = (
-        req.edited_action.strip()
-        if req.decision == "edit" and req.edited_action
-        else str(gate_ctx.get("proposed_action") or target_state.goal)
-    )
-    client = runtime.live_client or runtime._build_demo_client(risk_profile="high")
-    orch = Orchestrator(
-        client,
-        event_log=runtime.event_log,
-        state_store=runtime.state_store,
-        hitl_engine=runtime.hitl,
-        verifier=runtime.verifier,
-        search_tool=runtime.search_tool,
-    )
-    exec_msg = await orch.executor.run(
-        run_id=target_state.run_id,
-        approved_action=action_text,
-        risk_level=gate_ctx.get("risk_level", target_state.risk_level),
-        research_payload=target_state.research,
-        raw_evidence=target_state.raw_evidence,
-        plan_payload=target_state.plan,
-    )
-    exec_payload = dict(exec_msg.payload)
-    exec_payload["grounded"] = target_state.grounded
-    runtime.state_store.update(
-        target_state.run_id,
-        writer="orchestrator",
-        execution=exec_payload,
-        status="completed",
-        active_agent=None,
-        pending_gate=None,
-    )
-    runtime.event_log.append(
-        run_id=target_state.run_id,
-        event_type="run_completed",
-        agent="orchestrator",
-        message="Run completed successfully",
-        data={"status": "completed"},
-    )
-    return {"gate_id": gate_id, "accepted": True, "decision": req.decision}
+    # Approving, editing or sending back resumes the run, so it needs a slot again.
+    took_slot: bool | None = False
+    if req.decision != "reject":
+        took_slot = runtime.hold_slot(run_id, uid)
+        if took_slot is None:
+            raise HTTPException(
+                status_code=429,
+                detail="Other runs are using every slot. This one is still waiting for you: try again when one finishes.",
+            )
+
+    # Claim before acting so a gate is decided exactly once.
+    if not runtime.state_store.claim_gate(run_id, gate_id):
+        if took_slot:
+            runtime.free_slot(run_id)
+        raise HTTPException(status_code=409, detail=f"Gate {gate_id} was already decided.")
+
+    decision = {
+        "decision": req.decision,
+        "decided_by": req.decided_by,
+        "edited_action": req.edited_action.strip() if req.edited_action else None,
+        "feedback": req.feedback,
+        "rerun_from": req.rerun_from,
+        "notes": req.notes,
+    }
+    accepted = {"gate_id": gate_id, "accepted": True, "decision": req.decision}
+    if runtime.hitl.submit_decision(gate_id=gate_id, **decision):
+        return accepted
+    if gate_ctx is None:
+        runtime.free_slot(run_id)
+        raise HTTPException(status_code=409, detail=f"Gate {gate_id} was already decided.")
+
+    # No waiter here (restart or another serverless instance): resume the saved run.
+    try:
+        state = runtime.state_store.get(run_id)
+        outcome = runtime.hitl.record_decision(context=GateContext.model_validate(gate_ctx), **decision)
+        orch = Orchestrator(
+            runtime.live_client or runtime._build_demo_client(risk_profile="high"),
+            event_log=runtime.event_log,
+            state_store=runtime.state_store,
+            hitl_engine=runtime.hitl,
+            verifier=runtime.verifier,
+            search_tool=runtime.search_tool,
+        )
+        task = asyncio.create_task(
+            orch.run(
+                wrap_untrusted_data("user_input", state.goal),
+                run_id=run_id,
+                flow=FlowDefinition.model_validate(
+                    state.flow_definition or default_flow_definition().model_dump(mode="json")
+                ),
+                resume_outcome=outcome,
+            )
+        )
+    except BaseException:
+        runtime.free_slot(run_id)
+        raise
+    task.add_done_callback(lambda _task: runtime.free_slot(run_id))
+    runtime._tasks[run_id] = task
+    await _wait_until_done_or_paused(task, run_id)
+    return accepted
 
 
 @app.get("/api/events/stream")

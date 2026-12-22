@@ -125,6 +125,8 @@ class HITLGateEngine:
         self.event_log = event_log
         self.state_store = state_store
         self._db = db
+        # Called when a run stops for a person, so the caller can free whatever it holds for it.
+        self.on_pause: Callable[[str], None] | None = None
         self._pending: dict[str, GateContext] = {}
         self._waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
 
@@ -160,6 +162,40 @@ class HITLGateEngine:
             }
         )
         return True
+
+    def record_decision(
+        self,
+        *,
+        context: GateContext,
+        decision: Literal["approve", "reject", "edit", "send_back"],
+        decided_by: str,
+        edited_action: str | None = None,
+        feedback: str = "",
+        rerun_from: str | None = None,
+        notes: str = "",
+    ) -> GateOutcome:
+        """Audit a decision (event log + database) and return it."""
+        feedback = feedback.strip()
+        outcome = GateOutcome(
+            gate_id=context.gate_id,
+            run_id=context.run_id,
+            decision=decision,
+            decided_by=decided_by,
+            edited_action=edited_action,
+            feedback=feedback,
+            rerun_from=(rerun_from or context.node_id) if decision == "send_back" else None,
+            notes=notes or feedback,
+            context=context,
+        )
+        self._log(
+            context.run_id,
+            "hitl_gate_decision",
+            f"HITL gate decided '{decision}' by {decided_by}",
+            outcome.model_dump(mode="json"),
+        )
+        if self._db is not None:
+            self._db.insert_hitl_outcome(outcome.model_dump(mode="json"))
+        return outcome
 
     def _log(self, run_id: str, event_type: str, message: str, data: dict[str, Any]) -> None:
         if self.event_log is not None:
@@ -244,6 +280,8 @@ class HITLGateEngine:
                 loop = asyncio.get_running_loop()
                 fut: asyncio.Future[dict[str, Any]] = loop.create_future()
                 self._waiters[context.gate_id] = fut
+                if self.on_pause is not None:
+                    self.on_pause(run_id)
                 raw_decision = await fut
         finally:
             self._pending.pop(context.gate_id, None)
@@ -253,31 +291,21 @@ class HITLGateEngine:
         decided_by = raw_decision.get("decided_by", "human_operator")
         edited_action = raw_decision.get("edited_action")
         feedback = str(raw_decision.get("feedback", "")).strip()
-        rerun_from = raw_decision.get("rerun_from") or node_id
-        notes = raw_decision.get("notes", "") or feedback
+        rerun_from = raw_decision.get("rerun_from")
+        notes = raw_decision.get("notes", "")
 
         if decision == "edit" and not (edited_action and edited_action.strip()):
             raise ValueError("decision='edit' requires a non-empty edited_action.")
         if decision == "send_back" and not feedback:
             raise ValueError("feedback is mandatory when decision='send_back'.")
 
-        outcome = GateOutcome(
-            gate_id=context.gate_id,
-            run_id=run_id,
+        outcome = self.record_decision(
+            context=context,
             decision=decision,
             decided_by=decided_by,
             edited_action=edited_action,
             feedback=feedback,
-            rerun_from=rerun_from if decision == "send_back" else None,
+            rerun_from=rerun_from,
             notes=notes,
-            context=context,
         )
-        self._log(
-            run_id,
-            "hitl_gate_decision",
-            f"HITL gate decided '{decision}' by {decided_by}",
-            outcome.model_dump(mode="json"),
-        )
-        if self._db is not None:
-            self._db.insert_hitl_outcome(outcome.model_dump(mode="json"))
         return outcome
