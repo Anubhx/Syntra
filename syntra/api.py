@@ -27,6 +27,7 @@ from syntra.flow import FlowDefinition, FlowValidationError, default_flow_defini
 from syntra.gemini_client import GeminiClient, RateLimitError, load_gemini_keys
 from syntra.guards import RunBudgets
 from syntra.hitl import GateContext, HITLGateEngine
+from syntra.link_check import LinkChecker
 from syntra.observability import configure_structured_logging, format_run_replay
 from syntra.orchestrator import Orchestrator
 from syntra.pdf_report import render_run_pdf_bytes
@@ -141,6 +142,7 @@ class SyntraRuntime:
         )
         self.verifier = ClaimVerifier(event_log=self.event_log, annotate_unverified=True)
         self.search_tool = SearchTool(event_log=self.event_log)
+        self.link_checker = LinkChecker(event_log=self.event_log)
         self.rate_limiter = ExecutionRateLimiter()
         # run_id -> user, for every run that is executing right now. Waiting runs are not in here.
         self._slots: dict[str, str] = {}
@@ -552,6 +554,7 @@ async def start_run(req: StartRunRequest, user: dict[str, Any] = Depends(ready_u
             hitl_engine=runtime.hitl,
             verifier=runtime.verifier,
             search_tool=search_tool,
+            link_checker=runtime.link_checker,
             budgets=RunBudgets(wall_clock_timeout_s=run_seconds()),
         )
         run_state = runtime.state_store.create_run(
@@ -721,6 +724,7 @@ async def submit_gate_decision(gate_id: str, req: GateDecisionRequest, user: dic
             hitl_engine=runtime.hitl,
             verifier=runtime.verifier,
             search_tool=search_tool,
+            link_checker=runtime.link_checker,
             budgets=RunBudgets(wall_clock_timeout_s=run_seconds()),
         )
         task = asyncio.create_task(

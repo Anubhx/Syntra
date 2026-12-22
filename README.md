@@ -60,6 +60,7 @@ flowchart LR
 | No Clerk key | Sign-in is refused | A shared test instance is used |
 
 - Each run records which AI answered it. A run started with Gemini is never finished by the simulation.
+- **Links are opened before you see them.** For lists with links (jobs, companies, places), plain code in `syntra/link_check.py` opens every page. Closed, expired, wrong-place and too-senior openings are left out, with the reason shown. The model can't add a link that wasn't checked. Sites that block automatic checks are marked "Not confirmed".
 - **The Executor has no tools.** It writes a result; it can't deploy, send or change anything outside Syntra, and the app says so on every answer.
 
 ## Identity and permissions

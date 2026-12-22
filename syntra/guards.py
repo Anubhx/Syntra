@@ -44,6 +44,9 @@ class BudgetGuard:
         self.reruns_by_node: dict[str, int] = {}
         self._paused_at: float | None = None
 
+    def left_s(self) -> float:
+        return max(0.0, self.budgets.wall_clock_timeout_s - self.elapsed_s())
+
     async def within(self, work: Awaitable[T]) -> T:
         """Await one model or search call, but never past the run's time limit."""
         left = self.budgets.wall_clock_timeout_s - self.elapsed_s()

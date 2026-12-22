@@ -314,6 +314,21 @@ describe("results and progress", () => {
     expect(screen.getAllByRole("link")).toHaveLength(1);
   });
 
+  it("says which links were opened and why others were left out", () => {
+    render(<Answer run={run({
+      execution: { result_summary: "1 opening open.", items: [{ company: "Acme", apply_link: "https://acme.test/1", link_check: "Open on 23 December 2026" }] },
+      verification: { total_claims: 1, verified_claims: 1, flagged_claims: 0, checks: [] },
+      raw_evidence: [
+        { title: "Acme", url: "https://acme.test/1", link_status: "open", link_note: "Posted 20 December 2026." },
+        { title: "Old job", url: "https://old.test/2", link_status: "closed", link_note: "Applications closed on 22 October 2020." },
+      ],
+    })} />);
+    expect(screen.getByText("Open on 23 December 2026")).toBeInTheDocument();
+    expect(screen.getByText("1 of 1 links confirmed open")).toBeInTheDocument();
+    expect(screen.getByText("1 link opened and left out")).toBeInTheDocument();
+    expect(screen.getByText("Applications closed on 22 October 2020.")).toBeInTheDocument();
+  });
+
   it("holds the line after the reviewer", () => {
     const { stations, heldAfter } = railState(run({ status: "awaiting_hitl", pending_gate: GATE }));
     expect(heldAfter).toBe(2);

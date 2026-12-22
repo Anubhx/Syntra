@@ -40,6 +40,8 @@ export interface Run {
   active_agent: AgentType | null;
   risk_level: RiskLevel;
   grounded?: boolean;
+  /** Search results. Ones with a link_status were opened; "closed" and "listing" were left out of the answer. */
+  raw_evidence?: { title: string; url: string; link_status?: "open" | "unknown" | "closed" | "listing"; link_note?: string }[];
   stop_reason?: string | null;
   created_at: string;
   /** Which AI answered. Missing on runs made before this was recorded. */
