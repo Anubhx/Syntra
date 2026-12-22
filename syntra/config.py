@@ -15,3 +15,12 @@ def is_deployed() -> bool:
 def allowed_origins() -> list[str]:
     """Other sites that may call the API from a browser. The UI is same-origin, so the default is none."""
     return [o.strip() for o in os.getenv("SYNTRA_ALLOWED_ORIGINS", "").split(",") if o.strip()]
+
+
+def run_seconds() -> float:
+    """How long agents may work before a run stops itself.
+
+    Vercel ends the whole process at `maxDuration` (60s in vercel.json), with no chance to save. Startup and
+    database writes come out of that too, so agents get less.
+    """
+    return 45.0 if os.getenv("VERCEL") == "1" else 60.0

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timedelta
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -25,6 +25,10 @@ RunStatus = Literal[
     "failed",
 ]
 
+
+# Agents work for at most a minute at a time, so a longer silence means the server running them is gone.
+ABANDONED_AFTER = timedelta(minutes=5)
+INTERRUPTED = "This run was interrupted before it finished. Nothing more will happen to it. You can run it again."
 
 FlowRole = Literal["owner", "editor", "viewer"]
 
@@ -169,6 +173,19 @@ class StateStore:
         if self._db is not None:
             self._db.upsert_run(updated.model_dump(mode="json"))
         return updated.model_copy(deep=True)
+
+    def close_abandoned(self) -> list[str]:
+        """Mark runs whose server died mid-work as failed. Runs waiting for a person are never touched."""
+        if self._db is not None:
+            closed = self._db.close_abandoned(ABANDONED_AFTER, INTERRUPTED)
+            for raw in closed:
+                self._runs[raw["run_id"]] = RunState.model_validate(raw)
+            return [raw["run_id"] for raw in closed]
+        cutoff = utc_now() - ABANDONED_AFTER
+        dead = [r for r, s in self._runs.items() if s.status in ("pending", "running") and s.updated_at < cutoff]
+        for run_id in dead:
+            self.update(run_id, status="failed", active_agent=None, stop_reason=INTERRUPTED)
+        return dead
 
     def claim_gate(self, run_id: str, gate_id: str, outcome: dict[str, Any] | None = None) -> bool:
         """Atomically take a pending gate and write its approval record. Only one caller ever wins."""

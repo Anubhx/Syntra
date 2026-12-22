@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
+from typing import Awaitable, TypeVar
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -15,6 +18,9 @@ class BudgetExceeded(RuntimeError):
         self.actual = actual
         self.reason = reason
         super().__init__(reason)
+
+
+T = TypeVar("T")
 
 
 class RunBudgets(BaseModel):
@@ -38,6 +44,20 @@ class BudgetGuard:
         self.reruns_by_node: dict[str, int] = {}
         self._paused_at: float | None = None
 
+    async def within(self, work: Awaitable[T]) -> T:
+        """Await one model or search call, but never past the run's time limit."""
+        left = self.budgets.wall_clock_timeout_s - self.elapsed_s()
+        try:
+            return await asyncio.wait_for(work, max(left, 0))
+        except TimeoutError:
+            self.check_timeout()  # raises BudgetExceeded if it was the run's limit
+            raise  # otherwise the call itself timed out
+
+    def restart_clock(self) -> None:
+        """A person just decided. The next stretch of work gets its own time, as it does after a restart."""
+        self._started_at = self._clock()
+        self._paused_at = None
+
     def pause(self) -> None:
         """Stop the clock while a person is deciding: their time is not the run's time."""
         self._paused_at = self._clock()
@@ -52,7 +72,7 @@ class BudgetGuard:
 
     def check_timeout(self) -> None:
         elapsed = self.elapsed_s()
-        if elapsed > self.budgets.wall_clock_timeout_s:
+        if elapsed >= self.budgets.wall_clock_timeout_s:
             raise BudgetExceeded(
                 guard="wall_clock_timeout_s",
                 limit=self.budgets.wall_clock_timeout_s,

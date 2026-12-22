@@ -24,7 +24,7 @@ SECRET_PATTERNS = [
     re.compile(r"tvly-[0-9A-Za-z\-_]{12,}"),
     re.compile(r"GEMINI_(?:API_)?KEY_?\d+\s*=\s*\S+"),
     re.compile(r"TAVILY_API_KEY\s*=\s*\S+"),
-    re.compile(r"\*\*\*\*[A-Za-z0-9]{4}"),
+    re.compile(r"\*\*\*\*[A-Za-z0-9_-]{4}"),
 ]
 
 AGENT_WORD_SCRUB = re.compile(r"\b(planner|researcher|reviewer|executor)\b", re.IGNORECASE)

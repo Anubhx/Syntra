@@ -127,3 +127,16 @@ def test_new_run_fields_survive_and_stay_out_of_the_shared_json(stores):
     with psycopg.connect(DSN) as conn:
         keys = set(conn.execute("SELECT state_json FROM syntra_runs WHERE run_id = %s", (run_id,)).fetchone()[0])
     assert keys == set(RunState.model_fields) - {"ai_mode", "workflow_id"}
+
+
+def test_abandoned_runs_are_closed_once_and_waiting_ones_are_left(stores):
+    runs = {name: stores[0].create_run(name, user_id="user_stuck").run_id for name in ("dead", "alive", "waiting")}
+    stores[0].update(runs["waiting"], status="awaiting_hitl", pending_gate={"gate_id": "g"})
+    with psycopg.connect(DSN, autocommit=True) as conn:
+        conn.execute("UPDATE syntra_runs SET updated_at = NOW() - interval '1 day' WHERE run_id = ANY(%s)", ([runs["dead"], runs["waiting"]],))
+    with ThreadPoolExecutor(8) as pool:
+        closed = [r for ids in pool.map(lambda s: s.close_abandoned(), stores) for r in ids]
+    assert closed.count(runs["dead"]) == 1 and runs["alive"] not in closed and runs["waiting"] not in closed
+    dead = stores[4].fresh(runs["dead"])
+    assert dead.status == "failed" and dead.active_agent is None and "interrupted" in dead.stop_reason
+    assert stores[4].fresh(runs["waiting"]).status == "awaiting_hitl"
