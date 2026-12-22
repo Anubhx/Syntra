@@ -218,7 +218,9 @@ class Orchestrator:
                 reviewer_requires_hitl = False
 
                 if node.agent_type == "planner":
-                    msg = await self.planner.run(run_id=rid, goal=f"{goal}{feedback_block}", parent_id=last_msg_id)
+                    msg = await guard.within(
+                        self.planner.run(run_id=rid, goal=f"{goal}{feedback_block}", parent_id=last_msg_id)
+                    )
                     self._record_handoff(rid, msg)
                     if msg.type == "degraded_fallback":
                         return self._finish_degraded(rid, msg.reasoning)
@@ -234,7 +236,7 @@ class Orchestrator:
                 elif node.agent_type == "researcher":
                     tool_count = guard.consume_tool_call("researcher")
                     if self.search_tool is not None:
-                        search_resp = await self.search_tool.search(goal, run_id=rid)
+                        search_resp = await guard.within(self.search_tool.search(goal, run_id=rid))
                         raw_evidence = [r.model_dump() for r in search_resp.results]
                         is_grounded = search_resp.grounded
                         self.state_store.update(
@@ -256,12 +258,14 @@ class Orchestrator:
                         },
                     )
                     effective_goal = f"{goal}{feedback_block}"
-                    msg = await self.researcher.run(
-                        run_id=rid,
-                        goal=effective_goal,
-                        plan_payload=plan_payload,
-                        raw_evidence=raw_evidence,
-                        parent_id=last_msg_id,
+                    msg = await guard.within(
+                        self.researcher.run(
+                            run_id=rid,
+                            goal=effective_goal,
+                            plan_payload=plan_payload,
+                            raw_evidence=raw_evidence,
+                            parent_id=last_msg_id,
+                        )
                     )
                     self._record_handoff(rid, msg)
                     if msg.type == "degraded_fallback":
@@ -280,12 +284,14 @@ class Orchestrator:
                     )
 
                 elif node.agent_type == "reviewer":
-                    msg = await self.reviewer.run(
-                        run_id=rid,
-                        goal=f"{goal}{feedback_block}",
-                        plan_payload=plan_payload,
-                        research_payload=research_payload,
-                        parent_id=last_msg_id,
+                    msg = await guard.within(
+                        self.reviewer.run(
+                            run_id=rid,
+                            goal=f"{goal}{feedback_block}",
+                            plan_payload=plan_payload,
+                            research_payload=research_payload,
+                            parent_id=last_msg_id,
+                        )
                     )
                     self._record_handoff(rid, msg)
                     if msg.type == "degraded_fallback":
@@ -320,14 +326,16 @@ class Orchestrator:
                         )
 
                 elif node.agent_type == "executor":
-                    msg = await self.executor.run(
-                        run_id=rid,
-                        approved_action=f"{action_to_execute}{feedback_block}",
-                        risk_level=final_risk,
-                        research_payload=research_payload,
-                        raw_evidence=raw_evidence,
-                        plan_payload=plan_payload,
-                        parent_id=last_msg_id,
+                    msg = await guard.within(
+                        self.executor.run(
+                            run_id=rid,
+                            approved_action=f"{action_to_execute}{feedback_block}",
+                            risk_level=final_risk,
+                            research_payload=research_payload,
+                            raw_evidence=raw_evidence,
+                            plan_payload=plan_payload,
+                            parent_id=last_msg_id,
+                        )
                     )
                     self._record_handoff(rid, msg)
                     if msg.type == "degraded_fallback":
@@ -394,6 +402,7 @@ class Orchestrator:
                     )
                     guard.resume()
                     if gate_outcome.decision != "auto_pass":
+                        guard.restart_clock()
                         last_msg_id = self._record_decision(
                             rid, gate_outcome, node_proposed_action, node_risk, last_msg_id
                         )
@@ -441,7 +450,11 @@ class Orchestrator:
                 writer="orchestrator",
                 status="stopped_budget",
                 active_agent=None,
-                stop_reason=exc.reason,
+                stop_reason=(
+                    "This run took too long, so it was stopped. What was found so far is kept. You can run it again."
+                    if exc.guard == "wall_clock_timeout_s"
+                    else exc.reason
+                ),
             )
         except AllKeysExhausted as exc:
             safe_err = scrub_secrets_from_text(str(exc))

@@ -19,12 +19,13 @@ from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
 from syntra.auth import auth_configured, require_clerk_user
-from syntra.config import allowed_origins, is_deployed
+from syntra.config import allowed_origins, is_deployed, run_seconds
 from syntra.cost import UsageTracker
 from syntra.db import NeonDatabase, load_database_url, load_unpooled_database_url
 from syntra.event_log import EventLog
 from syntra.flow import FlowDefinition, FlowValidationError, default_flow_definition, validate_flow
 from syntra.gemini_client import GeminiClient, RateLimitError, load_gemini_keys
+from syntra.guards import RunBudgets
 from syntra.hitl import GateContext, HITLGateEngine
 from syntra.observability import configure_structured_logging, format_run_replay
 from syntra.orchestrator import Orchestrator
@@ -153,6 +154,7 @@ class SyntraRuntime:
             data={"tavily_configured": self.tavily_configured, "db_connected": self.db is not None},
         )
         self._tasks: dict[str, asyncio.Task[Any]] = {}
+        self._swept_at = float("-inf")
 
         # Initialize default versioned FlowDefinition per session only if not already persisted
         if self.state_store.get_flow("default") is None:
@@ -203,6 +205,17 @@ class SyntraRuntime:
         if self.live_client is None:
             return None
         return self.live_client, self.search_tool, "live"
+
+    def close_abandoned(self) -> None:
+        """At most once a minute per instance, whenever someone looks at their runs."""
+        if time.monotonic() - self._swept_at < 60:
+            return
+        self._swept_at = time.monotonic()
+        for run_id in self.state_store.close_abandoned():
+            self.event_log.append(
+                run_id=run_id, event_type="run_failed", agent="orchestrator",
+                message="Closed: the server stopped while this run was working.",
+            )
 
     def hold_slot(self, run_id: str, client_key: str) -> bool | None:
         """True if a slot was taken, False if the run already has one, None if all are busy."""
@@ -457,6 +470,7 @@ def _run_view(state: Any) -> dict[str, Any]:
 
 @app.get("/api/runs")
 async def list_runs(user: dict[str, Any] = Depends(ready_user)) -> list[dict[str, Any]]:
+    runtime.close_abandoned()
     runs = runtime.state_store.list_runs(user_id=user.get("sub"))
     return [_run_view(r) for r in runs]
 
@@ -538,6 +552,7 @@ async def start_run(req: StartRunRequest, user: dict[str, Any] = Depends(ready_u
             hitl_engine=runtime.hitl,
             verifier=runtime.verifier,
             search_tool=search_tool,
+            budgets=RunBudgets(wall_clock_timeout_s=run_seconds()),
         )
         run_state = runtime.state_store.create_run(
             cleaned_goal,
@@ -706,6 +721,7 @@ async def submit_gate_decision(gate_id: str, req: GateDecisionRequest, user: dic
             hitl_engine=runtime.hitl,
             verifier=runtime.verifier,
             search_tool=search_tool,
+            budgets=RunBudgets(wall_clock_timeout_s=run_seconds()),
         )
         task = asyncio.create_task(
             orch.run(

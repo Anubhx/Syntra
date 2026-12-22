@@ -27,7 +27,7 @@ SECRET_REDACTION_RULES: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"tvly-[0-9A-Za-z\-_]{12,}"), "[REDACTED]"),
     (re.compile(r"GEMINI_(?:API_)?KEY_?\d+\s*=\s*\S+"), "[REDACTED]"),
     (re.compile(r"TAVILY_API_KEY\s*=\s*\S+"), "[REDACTED]"),
-    (re.compile(r"\*\*\*\*[A-Za-z0-9]{4}"), "[REDACTED]"),
+    (re.compile(r"\*\*\*\*[A-Za-z0-9_-]{4}"), "[REDACTED]"),
 ]
 
 SECRET_REDACTION_PATTERNS = [pat for pat, _ in SECRET_REDACTION_RULES]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+from datetime import timedelta
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -284,6 +285,26 @@ class NeonDatabase:
                 )
 
         self._execute(_op)
+
+    def close_abandoned(self, silent_for: timedelta, reason: str) -> list[dict[str, Any]]:
+        """Fail runs still marked as working that nothing has touched for `silent_for`."""
+
+        def _op(conn: psycopg.Connection[dict[str, Any]]) -> list[dict[str, Any]]:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    UPDATE syntra_runs
+                    SET status = 'failed', active_agent = NULL, stop_reason = %(reason)s, updated_at = NOW(),
+                        state_json = state_json || jsonb_build_object(
+                            'status', 'failed', 'active_agent', NULL, 'stop_reason', %(reason)s::text, 'updated_at', NOW())
+                    WHERE status IN ('pending', 'running') AND updated_at < NOW() - %(silent)s
+                    RETURNING {_RUN_COLUMNS}
+                    """,
+                    {"reason": reason, "silent": silent_for},
+                )
+                return [_run_from_row(row) for row in cur.fetchall()]
+
+        return self._execute(_op)
 
     def claim_gate(
         self, run_id: str, gate_id: str, outcome: dict[str, Any] | None = None
