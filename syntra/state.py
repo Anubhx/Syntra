@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import datetime
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal
@@ -23,6 +24,9 @@ RunStatus = Literal[
     "degraded",
     "failed",
 ]
+
+
+FlowRole = Literal["owner", "editor", "viewer"]
 
 
 class RunState(BaseModel):
@@ -50,6 +54,9 @@ class RunState(BaseModel):
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
     stop_reason: str | None = None
+    # Which AI answered: real Gemini or the built-in simulation. None on runs made before this was recorded.
+    ai_mode: Literal["live", "demo"] | None = None
+    workflow_id: str | None = None
 
 
 class FlowConflict(Exception):
@@ -65,6 +72,8 @@ class StateStore:
         self._flows: dict[str, dict[str, Any]] = {}
         self._claim_lock = Lock()
         self._flow_lock = Lock()
+        self._decisions: list[dict[str, Any]] = []
+        self._members: dict[str, dict[str, str]] = {}
         if self._db is not None:
             for raw in self._db.list_runs():
                 state = RunState.model_validate(raw)
@@ -104,6 +113,8 @@ class StateStore:
         *,
         user_id: str | None = None,
         flow_definition: dict[str, Any] | None = None,
+        ai_mode: Literal["live", "demo"] | None = None,
+        workflow_id: str | None = None,
         writer: str = "orchestrator",
     ) -> RunState:
         self._assert_orchestrator(writer)
@@ -113,6 +124,8 @@ class StateStore:
             goal=goal,
             status="running",
             flow_definition=flow_definition,
+            ai_mode=ai_mode,
+            workflow_id=workflow_id,
         )
         self._runs[state.run_id] = state
         if self._db is not None:
@@ -127,6 +140,14 @@ class StateStore:
         if run_id not in self._runs:
             raise KeyError(f"Unknown run_id: {run_id}")
         return self._runs[run_id].model_copy(deep=True)
+
+    def fresh(self, run_id: str) -> RunState:
+        """Like get, but asks the database first: another instance may have moved the run on."""
+        if self._db is not None:
+            raw = self._db.get_run(run_id)
+            if raw is not None:
+                self._runs[run_id] = RunState.model_validate(raw)
+        return self.get(run_id)
 
     def list_runs(self, *, user_id: str | None = None) -> list[RunState]:
         if self._db is not None:
@@ -149,10 +170,10 @@ class StateStore:
             self._db.upsert_run(updated.model_dump(mode="json"))
         return updated.model_copy(deep=True)
 
-    def claim_gate(self, run_id: str, gate_id: str) -> bool:
-        """Atomically take a pending gate. Only one caller wins, across instances when a DB is set."""
+    def claim_gate(self, run_id: str, gate_id: str, outcome: dict[str, Any] | None = None) -> bool:
+        """Atomically take a pending gate and write its approval record. Only one caller ever wins."""
         if self._db is not None:
-            raw = self._db.claim_gate(run_id, gate_id)
+            raw = self._db.claim_gate(run_id, gate_id, outcome)
             if raw is None:
                 return False
             self._runs[run_id] = RunState.model_validate(raw)
@@ -166,7 +187,66 @@ class StateStore:
             self._runs[run_id] = state.model_copy(
                 update={"status": "running", "pending_gate": None, "updated_at": utc_now()}
             )
+            if outcome is not None:
+                self._decisions.append(deepcopy(outcome))
             return True
+
+    def record_outcome(self, outcome: dict[str, Any]) -> None:
+        """Keep an outcome that didn't come through claim_gate (policy passes, scripted tests)."""
+        if self._db is not None:
+            self._db.insert_hitl_outcome(outcome)
+        elif not any(d["gate_id"] == outcome["gate_id"] for d in self._decisions):
+            self._decisions.append(deepcopy(outcome))
+
+    def list_decisions(self, run_id: str) -> list[dict[str, Any]]:
+        if self._db is not None:
+            return self._db.list_hitl_outcomes(run_id)
+        return [deepcopy(d) for d in self._decisions if d["run_id"] == run_id]
+
+    # ---- Workflows: everyone owns one, and can let others view or edit it ----
+
+    @staticmethod
+    def own_flow_id(user_id: str) -> str:
+        return f"user:{user_id}"
+
+    def flow_role(self, flow_id: str, user_id: str) -> FlowRole | None:
+        """None means no access. Ownership comes from the id itself, so it can't be reassigned."""
+        if flow_id == self.own_flow_id(user_id):
+            return "owner"
+        return next((m["role"] for m in self.flow_members(flow_id) if m["user_id"] == user_id), None)
+
+    def own_flow(self, user_id: str) -> dict[str, Any]:
+        """The user's workflow, created on first use from the starting template ("default")."""
+        flow_id = self.own_flow_id(user_id)
+        found = self.get_flow(flow_id)
+        if found is None:
+            template = self.get_flow("default")
+            if template is None:
+                raise KeyError("No starting workflow.")
+            try:
+                found = self.save_flow(flow_id, template, base_version=None)
+            except FlowConflict:
+                found = self.get_flow(flow_id)  # created by another request a moment ago
+        assert found is not None
+        return found
+
+    def flow_members(self, flow_id: str) -> list[dict[str, str]]:
+        if self._db is not None:
+            return self._db.list_flow_members(flow_id)
+        return [{"user_id": u, "role": r} for u, r in self._members.get(flow_id, {}).items()]
+
+    def shared_flows(self, user_id: str) -> list[dict[str, str]]:
+        if self._db is not None:
+            return self._db.list_shared_flows(user_id)
+        return [{"session_id": f, "role": m[user_id]} for f, m in self._members.items() if user_id in m]
+
+    def set_flow_member(self, flow_id: str, user_id: str, role: str | None, *, by: str) -> None:
+        if self._db is not None:
+            self._db.set_flow_member(flow_id, user_id, role, by=by)
+        elif role is None:
+            self._members.get(flow_id, {}).pop(user_id, None)
+        else:
+            self._members.setdefault(flow_id, {})[user_id] = role
 
     def append_message(self, run_id: str, message: AgentMessage, *, writer: str = "orchestrator") -> RunState:
         self._assert_orchestrator(writer)

@@ -23,8 +23,13 @@ export function Answer({ run }: { run: Run }) {
 
   return (
     <section className="panel answer" aria-labelledby="answer-title">
-      <h2 id="answer-title">Answer</h2>
-      {run.grounded === false && (
+      <h2 id="answer-title">{run.ai_mode === "demo" ? "Simulated answer" : "Answer"}</h2>
+      {run.ai_mode === "demo" ? (
+        <Notice tone="hold" title="This is a demo, not a real result">The text below is a fixed sample. No AI model was called and nothing was carried out.</Notice>
+      ) : (
+        <p className="hint">Written by the agents. Syntra has no access to your systems, so nothing outside this page was changed.</p>
+      )}
+      {run.grounded === false && run.ai_mode !== "demo" && (
         <Notice tone="hold" title="No live sources were found">Treat this as unconfirmed and check it yourself.</Notice>
       )}
       {summary && <p className="answer-text">{summary}</p>}
@@ -80,7 +85,7 @@ export function Evidence({ run }: { run: Run }) {
   if (!findings.length && !questions.length) return null;
   return (
     <section className="panel" aria-labelledby="evidence-title">
-      <h2 id="evidence-title">Evidence</h2>
+      <h2 id="evidence-title">{run.ai_mode === "demo" ? "Simulated evidence" : "Evidence"}</h2>
       <ol className="findings">
         {findings.map((f, i) => {
           const url = safeUrl(f.source);

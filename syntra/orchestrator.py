@@ -457,7 +457,7 @@ class Orchestrator:
                 writer="orchestrator",
                 status="degraded",
                 active_agent=None,
-                stop_reason=safe_err,
+                stop_reason="The AI service has no capacity left right now. Try again in a few minutes.",
             )
         except FlowValidationError:
             raise
@@ -475,7 +475,7 @@ class Orchestrator:
                 writer="orchestrator",
                 status="failed",
                 active_agent=None,
-                stop_reason=safe_err,
+                stop_reason="The AI request failed, so this run stopped here. The activity log has the details.",
             )
 
     def _record_decision(
@@ -505,7 +505,7 @@ class Orchestrator:
             run_id=run_id,
             event_type="run_rejected",
             agent="orchestrator",
-            message=f"Run rejected at HITL gate by {outcome.decided_by}",
+            message=f"Run rejected at HITL gate by {outcome.decided_by_email or outcome.decided_by}",
             data={"gate_id": outcome.gate_id, "notes": outcome.notes},
         )
         return self.state_store.update(

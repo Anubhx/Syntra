@@ -27,9 +27,9 @@ button { cursor: pointer; }
 .btn-danger:hover:not(:disabled) { background: var(--bad-bg); }
 .btn-quiet { background: transparent; border-color: transparent; color: var(--ink-secondary); }
 .run-actions .btn-quiet { text-decoration: underline; text-underline-offset: 3px; }
-textarea, select { width: 100%; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--bg-surface); padding: var(--space-2) var(--space-3); }
+textarea, select, input:not([type]) { width: 100%; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--bg-surface); padding: var(--space-2) var(--space-3); }
 textarea { resize: vertical; }
-select { min-height: var(--control); }
+select, input:not([type]) { min-height: var(--control); }
 [aria-invalid="true"] { border-color: var(--bad-ink); }
 
 /* Status, notices, empty, loading */
@@ -156,7 +156,7 @@ th { font-size: var(--text-xs); color: var(--ink-muted); font-weight: 600; borde
 .drawer-close { align-self: flex-end; }
 
 /* Workflow */
-.flow-editor { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: var(--space-4); }
+.flow-editor { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: var(--space-4); }
 .rows li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--space-3); padding: var(--space-2) 0; border-bottom: 1px solid var(--border-subtle); font-size: var(--text-sm); }
 .rows li > span:first-child { min-width: 0; }
 .rows li > .btn:last-child { grid-column: -2; }

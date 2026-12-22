@@ -6,9 +6,13 @@ Syntra is a multi-agent orchestration system with four specialized agents collab
 
 ## Demo
 
-![Syntra walkthrough: centered hero input, HITL approval gate, live event log, agent graph, and execution history](./assets/demo/syntra-demo.gif)
+![The sample run on Syntra's landing page: work flows between four agents, stops at human approval, is sent back, then approved](./assets/demo/syntra-demo.gif)
 
-*Captured from a real `3840x2160` Chromium session (25 fps source, authenticated via Clerk with mocked demo transport — zero API quota spent) with a custom teal cursor + click-ripple overlay and eased Loom-style camera zooms into the HITL gate, Result card, and Event Log. Converted via two-pass `ffmpeg` (`palettegen` + `paletteuse`). Shipped at **1600x900, 15 fps, 128-color palette, 7.91 MB** (`22.87s`) to stay within the `<= 8 MB` repo budget (4K -> 54.46 MB, 1440p -> 27.58 MB, 1080p/192 -> 15.75 MB).*
+*The sample on the public landing page, recorded with `scripts/record_demo.py`. It runs in the browser and calls no AI. The drifting background light is held still to keep the file small.*
+
+![The approval screen in the app, on a demo run](./assets/demo/approval.png)
+
+*The approval screen in the app, on a demo run with simulated agents.*
 
 ## Architecture
 
@@ -47,6 +51,31 @@ flowchart LR
 | Cost & Observability | `syntra/cost.py`, `syntra/observability.py` | Per-agent token/call tracking, structured JSON logging, and replay transcript formatter. |
 | API & Web UI | `syntra/api.py`, `ui/` | FastAPI backend + React/Vite/TypeScript app: runs, approval gate, evidence, activity log, workflow editor. The UI polls with a Clerk bearer token. |
 
+## What is real, and what isn't
+
+| | On a deployment | On your machine |
+| --- | --- | --- |
+| No Gemini keys | Runs are refused with a clear message | Runs use fixed sample answers, labelled **Demo** everywhere, including reports |
+| No database, or it can't be reached | Every request that needs it is refused | Runs are kept in memory, labelled **Temporary** |
+| No Clerk key | Sign-in is refused | A shared test instance is used |
+
+- Each run records which AI answered it. A run started with Gemini is never finished by the simulation.
+- **The Executor has no tools.** It writes a result; it can't deploy, send or change anything outside Syntra, and the app says so on every answer.
+
+## Identity and permissions
+
+- **Approver:** taken from the verified Clerk session. The request can't name anyone. Only the person who started a run can decide on it.
+- **Approval record:** written in the same transaction that takes the decision. A database trigger refuses updates, deletes and truncation. Someone who administers the database can still disable that trigger.
+- **Workflows:** everyone owns one. The owner can let others view or edit it, by Syntra ID (their Clerk user ID).
+
+| Role | See and run it | Change it | Manage access | Approve someone else's run |
+| --- | --- | --- | --- | --- |
+| Owner | Yes | Yes | Yes | No |
+| Editor | Yes | Yes | No | No |
+| Viewer | Yes | No | No | No |
+
+A save must name the version it edited, and is refused if someone else saved first.
+
 ## Setup & Running Locally
 
 ### 1. Configure Gemini keys
@@ -74,7 +103,13 @@ GEMINI_RPD_PER_KEY=500
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-.venv/bin/pytest -v tests/
+.venv/bin/pytest tests/
+```
+
+The tests read `.env.local`, so run them in a checkout without one to stay off your real keys and database. To include the Postgres tests, point them at a throwaway database:
+
+```bash
+SYNTRA_TEST_PG="postgresql://localhost/syntra_test" .venv/bin/pytest tests/test_postgres.py
 ```
 
 ### 3. Build & run the Web UI
@@ -95,7 +130,23 @@ Then start the FastAPI server from the repo root:
 
 Open `http://127.0.0.1:8000`. In development, run `npm run dev` inside `ui/` for Vite hot reload (proxies `/api` to port `8000`).
 
-## HITL Gate Design
+## Deploying
+
+Set these for **Production**. Without the first four, Syntra refuses to work rather than pretend.
+
+| Variable | Needed | Notes |
+| --- | --- | --- |
+| `GEMINI_KEY_1` to `_N` | Yes | |
+| `DATABASE_URL` | Yes | Pooled. Tables are created and updated at startup |
+| `DATABASE_URL_UNPOOLED` | Recommended | Used for schema changes |
+| `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | Yes | Use a `pk_live_` key: test instances are for development |
+| `CLERK_AUTHORIZED_PARTIES` | Recommended | Your site's origin, for example `https://syntra.example.com`. Sessions made for other sites are refused |
+| `SYNTRA_ALLOWED_ORIGINS` | No | Other sites whose pages may call the API. None by default |
+| `SYNTRA_ENV=production` | Outside Vercel | Turns on the strict behaviour above. Vercel is detected |
+
+Vercel previews are strict too: give Preview its own variables and its own database branch, or runs there are refused.
+
+## Approval gates
 
 Gate behavior is configured in `config/hitl_gates.yaml`, not hardcoded:
 
@@ -109,7 +160,7 @@ require_notes_on_reject: true
 ```
 
 - When a gate fires, **only that individual run** pauses on an `asyncio.Future`. Other runs and the server stay responsive.
-- Operators see the **proposed action**, **agent reasoning**, **risk level**, and **budget state**, and can **Approve**, **Edit & Approve**, or **Reject**.
+- Operators see the **proposed action**, **agent reasoning**, **risk level**, and **budget state**, and can **Approve**, **Edit**, **Send back** or **Reject**.
 - Rejected actions never reach the Executor. Every decision — including `auto_pass` — is recorded in the Event Log with full decision-time context.
 
 ## Design Decisions
@@ -124,4 +175,5 @@ require_notes_on_reject: true
 - **Agent loop termination:** Syntra guarantees termination via hard step, tool-call, and wall-clock caps in `BudgetGuard` rather than trusting the model to decide when to stop. This prevents runaway loops, but can cut off a legitimately long task. Smarter progress-based stopping is not implemented yet.
 - **Evaluating agent trajectories:** The eval harness (`syntra/evals.py`) verifies schema validity and concrete invariants (e.g., high-risk reviews always require HITL). It does *not* score overall plan quality or research completeness — doing that reliably requires human grading or a dedicated judge model outside the free-tier budget.
 - **Safe tool use:** Idempotent `request_id`s and HITL gates cover double-execution and unreviewed high-risk actions. However, the Executor currently trusts the Reviewer's `risk_level` label; there is no post-execution side-effect verifier comparing actual tool mutations against the approved action text.
-- **In-memory persistence:** `EventLog` and `StateStore` currently live in memory. Restarting the API clears historical runs; moving to SQLite/Postgres is the obvious next step for durable operations.
+- **Limits are per server instance:** request and concurrency limits live in memory, so several instances each allow the full amount.
+- **Approving your own run:** the person who starts a run is the one who approves it. Requiring a second person would need a team model.

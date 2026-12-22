@@ -2,6 +2,7 @@ import { UserButton, useAuth, useClerk } from "@clerk/react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createApi, getHealth } from "./api/client";
+import type { Mode } from "./api/types";
 import { RunList } from "./components/RunList";
 import { Button, Icon, Logo, Notice, Skeleton } from "./components/ui";
 import { usePoll } from "./hooks/usePoll";
@@ -18,7 +19,21 @@ function HealthNotice() {
   if (!data || data.status === "ok") return null;
   return (
     <Notice tone={data.status === "blocked" ? "bad" : "hold"} title={data.status === "blocked" ? "Syntra is unavailable right now" : "Running at reduced capacity"}>
-      {data.status === "blocked" ? "New runs won't start until capacity returns." : "Runs may be slower than usual."}
+      {data.message ?? (data.status === "blocked" ? "New runs won't start until capacity returns." : "Runs may be slower than usual.")}
+    </Notice>
+  );
+}
+
+/** Says plainly when answers are simulated or runs won't be kept. */
+function ModeNotice({ mode }: { mode: Mode | null }) {
+  if (!mode) return null;
+  const demo = mode.ai === "demo";
+  const temporary = mode.storage === "memory";
+  if (!demo && !temporary) return null; // missing services are covered by HealthNotice
+  return (
+    <Notice tone="hold" title={demo ? "Demo mode: answers are simulated" : "Runs are not being saved"}>
+      {demo && "No Gemini key is set up, so new runs use fixed sample answers. "}
+      {temporary && "There is no database, so runs disappear when the server restarts."}
     </Notice>
   );
 }
@@ -40,13 +55,15 @@ export default function App() {
     list?.some((r) => r.status === "running" || r.status === "pending") ? 3000 : 12_000
   );
   const reloadRuns = runs.reload;
+  const mode = usePoll(isSignedIn ? `mode:${userId}` : null, api.getMode, () => 60_000);
+  const workflows = usePoll(isSignedIn ? `workflows:${userId}` : null, api.listWorkflows, () => 60_000);
 
   const start = useCallback(
-    async (goal: string) => {
+    async (goal: string, workflowId?: string) => {
       setStarting(true);
       setStartError(null);
       try {
-        const { run_id } = await api.startRun(goal);
+        const { run_id } = await api.startRun(goal, workflowId);
         reloadRuns();
         go(`#/runs/${run_id}`);
       } catch (e) {
@@ -166,11 +183,12 @@ export default function App() {
 
       <main id="main" tabIndex={-1}>
         <HealthNotice />
-        {route.page === "run" && <RunPage key={route.runId} api={api} runId={route.runId} onChanged={reloadRuns} onReuse={reuse} />}
-        {route.page === "home" && <NewRun busy={starting} error={startError} initialGoal={prefill} onSubmit={start} waiting={runs.data?.filter((r) => r.status === "awaiting_hitl") ?? []} />}
+        <ModeNotice mode={mode.data} />
+        {route.page === "run" && <RunPage key={route.runId} api={api} runId={route.runId} userId={userId} onChanged={reloadRuns} onReuse={reuse} />}
+        {route.page === "home" && <NewRun busy={starting} error={startError} initialGoal={prefill} onSubmit={start} workflows={workflows.data ?? []} waiting={runs.data?.filter((r) => r.status === "awaiting_hitl") ?? []} />}
         {route.page === "workflow" && (
           <Suspense fallback={<div className="page"><Skeleton label="Loading workflow" /></div>}>
-            <WorkflowPage api={api} />
+            <WorkflowPage api={api} userId={userId ?? ""} onAccessChanged={workflows.reload} />
           </Suspense>
         )}
       </main>

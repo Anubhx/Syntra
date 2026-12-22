@@ -47,6 +47,8 @@ Landing headline up to 4.25rem at weight 500. On a held run the heading is small
 - App sections are separated by hairlines, not cards. The approval card is the only lit object on a screen.
 - One primary button per screen; the sidebar "New run" steps down while a decision or the New run form is showing.
 - Errors sit by their field and take focus. Escape cancels a decision form. Dialogs return focus to their opener.
+- Status words are honest: a simulated run is "Demo finished", never "Completed". Every run names its AI, and unsaved runs say "Temporary".
+- Answers state that nothing outside Syntra was changed. The approval record shows who decided, from the session.
 - Saving a workflow someone else changed shows both versions and asks; it never overwrites silently.
 
 ## Breakpoints

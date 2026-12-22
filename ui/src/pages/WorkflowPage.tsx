@@ -2,8 +2,9 @@ import { useCallback, useEffect, useState } from "react";
 import ReactFlow, { Background, Controls, Position, useNodesState, type Connection, type EdgeProps } from "reactflow";
 import "reactflow/dist/base.css";
 import { ApiError, type Api } from "../api/client";
-import type { AgentType, Flow } from "../api/types";
+import type { AgentType, Flow, Workflow } from "../api/types";
 import { GateRail } from "../components/GateRail";
+import { Sharing } from "../components/Sharing";
 import { Button, Icon, Notice, Skeleton } from "../components/ui";
 import { orderNodes } from "../lib/flow";
 import { AGENTS } from "../lib/format";
@@ -20,12 +21,13 @@ const EDGE_TYPES = { flow: FlowEdge };
 const TYPES = Object.keys(AGENTS) as AgentType[];
 
 // Unsaved edits outlive the page, so moving around the app never throws work away.
-let draft: Flow | null = null;
+const drafts = new Map<string, Flow>();
 const warnOnClose = (e: BeforeUnloadEvent) => e.preventDefault();
-function keepDraft(next: Flow | null) {
-  draft = next;
+function setDraft(id: string, next: Flow | null) {
+  if (next) drafts.set(id, next);
+  else drafts.delete(id);
   window.removeEventListener("beforeunload", warnOnClose);
-  if (next) window.addEventListener("beforeunload", warnOnClose);
+  if (drafts.size) window.addEventListener("beforeunload", warnOnClose);
 }
 
 /** One line that shows what matters when two versions differ: the steps and where people are asked. */
@@ -35,7 +37,43 @@ function describe(flow: Flow) {
   return `${orderNodes(flow).map(label).join(" → ")}. ${stops.length ? `Stops for approval after ${stops.join(", ")}.` : "No fixed stop."}`;
 }
 
-export default function WorkflowPage({ api }: { api: Api }) {
+interface PageProps { api: Api; userId: string; onAccessChanged: () => void }
+
+/** Picks which workflow to show: your own, or one shared with you. */
+export default function WorkflowPage({ api, userId, onAccessChanged }: PageProps) {
+  const [list, setList] = useState<Workflow[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [chosen, setChosen] = useState<string | null>(null);
+  const load = useCallback(() => {
+    setError(null);
+    api.listWorkflows().then(setList, (e: Error) => setError(e.message));
+  }, [api]);
+  useEffect(load, [load]);
+
+  if (error) return <div className="page"><Notice title="The workflow couldn't be loaded" action={<Button onClick={load}>Try again</Button>}>{error}</Notice></div>;
+  if (!list) return <div className="page"><Skeleton lines={5} label="Loading workflow" /></div>;
+  const open = list.find((w) => w.workflow_id === chosen) ?? list[0];
+  const picker = list.length > 1 && (
+    <label className="field-row">Workflow
+      <select value={open.workflow_id} onChange={(e) => setChosen(e.target.value)}>
+        {list.map((w) => <option key={w.workflow_id} value={w.workflow_id}>{w.role === "owner" ? "Mine" : `Shared by ${w.owner} (${w.role})`}</option>)}
+      </select>
+    </label>
+  );
+  const left = () => {
+    setDraft(open.workflow_id, null);
+    setChosen(null);
+    load();
+    onAccessChanged();
+  };
+  return <Editor key={open.workflow_id} api={api} workflow={open} userId={userId} picker={picker} onLeft={left} />;
+}
+
+interface EditorProps { api: Api; workflow: Workflow; userId: string; picker: React.ReactNode; onLeft: () => void }
+
+function Editor({ api, workflow, userId, picker, onLeft }: EditorProps) {
+  const id = workflow.workflow_id;
+  const canEdit = workflow.role !== "viewer";
   const [flow, setFlow] = useState<Flow | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -72,15 +110,16 @@ export default function WorkflowPage({ api }: { api: Api }) {
 
   const load = useCallback(() => {
     setLoadError(null);
-    if (draft) {
+    const draft = drafts.get(id);
+    if (draft && canEdit) {
       setFlow(draft);
       setDirty(true);
       return;
     }
-    api.getFlow().then(setFlow, (e: Error) => setLoadError(e.message));
-  }, [api]);
+    api.getFlow(id).then(setFlow, (e: Error) => setLoadError(e.message));
+  }, [api, id, canEdit]);
   const discard = () => {
-    keepDraft(null);
+    setDraft(id, null);
     setDirty(false);
     setMessage(null);
     setTheirs(null);
@@ -98,7 +137,7 @@ export default function WorkflowPage({ api }: { api: Api }) {
   const change = (next: Partial<Flow>) => {
     const changed = { ...flow, ...next };
     setFlow(changed);
-    keepDraft(changed);
+    setDraft(id, changed);
     setDirty(true);
     setMessage(null);
   };
@@ -127,15 +166,15 @@ export default function WorkflowPage({ api }: { api: Api }) {
     setSaving(true);
     setMessage(null);
     try {
-      const saved = await api.saveFlow(over ? { ...flow, version: over.version } : flow);
+      const saved = await api.saveFlow(id, over ? { ...flow, version: over.version } : flow);
       if (over) document.getElementById("main")?.focus();
       setTheirs(null);
       setFlow(saved);
-      keepDraft(null);
+      setDraft(id, null);
       setDirty(false);
       setMessage({ ok: true, text: `Saved as version ${saved.version}. New runs will use it.` });
     } catch (e) {
-      const latest = e instanceof ApiError && e.status === 409 ? await api.getFlow().catch(() => null) : null;
+      const latest = e instanceof ApiError && e.status === 409 ? await api.getFlow(id).catch(() => null) : null;
       if (latest) setTheirs(latest);
       else setMessage({ ok: false, text: (e as Error).message });
     } finally {
@@ -155,12 +194,17 @@ export default function WorkflowPage({ api }: { api: Api }) {
       <header className="page-head">
         <div>
           <h1 tabIndex={-1}>Workflow</h1>
-          <p className="lead">The order agents work in. This workflow is shared by everyone on this deployment.</p>
+          <p className="lead">
+            {workflow.role === "owner" ? "The order your agents work in. Only people you add below can see or change it."
+              : workflow.role === "editor" ? `Shared by ${workflow.owner}. You can edit it.`
+              : `Shared by ${workflow.owner}. You can view it and use it for runs, but not change it.`}
+          </p>
+          {picker}
         </div>
         <div className="run-actions">
           {dirty && <span className="status status-hold"><Icon name="alert" size={12} />Unsaved changes</span>}
           {dirty && <Button disabled={saving} onClick={discard}>Discard changes</Button>}
-          <Button variant="primary" busy={saving} disabled={!dirty || theirs !== null} onClick={() => save()}>Save workflow</Button>
+          {canEdit && <Button variant="primary" busy={saving} disabled={!dirty || theirs !== null} onClick={() => save()}>Save workflow</Button>}
         </div>
       </header>
       {message && <Notice tone={message.ok ? "ok" : "bad"} title={message.text} />}
@@ -191,13 +235,13 @@ export default function WorkflowPage({ api }: { api: Api }) {
       </div>
 
       <div className="flow-canvas">
-        <ReactFlow nodes={nodes} edges={edges} edgeTypes={EDGE_TYPES} onNodesChange={onNodesChange} onNodeDragStop={(_, moved) => change({ nodes: flow.nodes.map((n) => (n.id === moved.id ? { ...n, position: { x: Math.round(moved.position.x), y: Math.round(moved.position.y) } } : n)) })} onConnect={(c: Connection) => connect(c.source!, c.target!)} nodesFocusable={false} edgesFocusable={false} fitView minZoom={0.3} zoomOnScroll={false} preventScrolling={false}>
+        <ReactFlow nodes={nodes} edges={edges} edgeTypes={EDGE_TYPES} onNodesChange={onNodesChange} onNodeDragStop={(_, moved) => change({ nodes: flow.nodes.map((n) => (n.id === moved.id ? { ...n, position: { x: Math.round(moved.position.x), y: Math.round(moved.position.y) } } : n)) })} onConnect={(c: Connection) => connect(c.source!, c.target!)} nodesFocusable={false} edgesFocusable={false} nodesDraggable={canEdit} nodesConnectable={canEdit} fitView minZoom={0.3} zoomOnScroll={false} preventScrolling={false}>
           <Background gap={24} />
           <Controls showInteractive={false} />
         </ReactFlow>
       </div>
 
-      <div className="flow-editor">
+      <fieldset className="flow-editor" disabled={!canEdit} aria-label="Steps and connections">
         <section className="panel">
           <h2 id="steps-title" tabIndex={-1}>Steps</h2>
           <ul className="rows">
@@ -248,7 +292,9 @@ export default function WorkflowPage({ api }: { api: Api }) {
             <Button onClick={() => connect(link.source, link.target)}>Connect</Button>
           </div>
         </section>
-      </div>
+      </fieldset>
+
+      <Sharing api={api} workflow={workflow} userId={userId} onLeft={onLeft} />
     </div>
   );
 }

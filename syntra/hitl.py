@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Callable, Literal, Protocol
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
@@ -63,6 +63,10 @@ class GateOutcome(BaseModel):
     run_id: str
     decision: GateDecisionType
     decided_by: str
+    # From the verified session, when the session carries them. Never from the request body.
+    decided_by_email: str | None = None
+    session_id: str | None = None
+    identity: Literal["verified_session", "policy"] | None = None
     edited_action: str | None = None
     feedback: str = ""
     rerun_from: str | None = None
@@ -128,7 +132,7 @@ class HITLGateEngine:
         # Called when a run stops for a person, so the caller can free whatever it holds for it.
         self.on_pause: Callable[[str], None] | None = None
         self._pending: dict[str, GateContext] = {}
-        self._waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self._waiters: dict[str, asyncio.Future[dict[str, Any] | GateOutcome]] = {}
 
     def pending_gates(self) -> list[GateContext]:
         return list(self._pending.values())
@@ -163,39 +167,57 @@ class HITLGateEngine:
         )
         return True
 
-    def record_decision(
-        self,
+    def deliver(self, outcome: GateOutcome) -> bool:
+        """Hand an already recorded decision to the run waiting for it on this instance, if any."""
+        fut = self._waiters.get(outcome.gate_id)
+        if fut is None or fut.done():
+            return False
+        fut.set_result(outcome)
+        return True
+
+    @staticmethod
+    def make_outcome(
         *,
         context: GateContext,
         decision: Literal["approve", "reject", "edit", "send_back"],
         decided_by: str,
+        decided_by_email: str | None = None,
+        session_id: str | None = None,
+        identity: Literal["verified_session"] | None = None,
         edited_action: str | None = None,
         feedback: str = "",
         rerun_from: str | None = None,
         notes: str = "",
     ) -> GateOutcome:
-        """Audit a decision (event log + database) and return it."""
         feedback = feedback.strip()
-        outcome = GateOutcome(
+        return GateOutcome(
             gate_id=context.gate_id,
             run_id=context.run_id,
             decision=decision,
             decided_by=decided_by,
+            decided_by_email=decided_by_email,
+            session_id=session_id,
+            identity=identity,
             edited_action=edited_action,
             feedback=feedback,
             rerun_from=(rerun_from or context.node_id) if decision == "send_back" else None,
             notes=notes or feedback,
             context=context,
         )
+
+    def log_decision(self, outcome: GateOutcome) -> None:
         self._log(
-            context.run_id,
+            outcome.run_id,
             "hitl_gate_decision",
-            f"HITL gate decided '{decision}' by {decided_by}",
+            f"HITL gate decided '{outcome.decision}' by {outcome.decided_by_email or outcome.decided_by}",
             outcome.model_dump(mode="json"),
         )
-        if self._db is not None:
+
+    def _keep(self, outcome: GateOutcome) -> None:
+        if self.state_store is not None:
+            self.state_store.record_outcome(outcome.model_dump(mode="json"))
+        elif self._db is not None:
             self._db.insert_hitl_outcome(outcome.model_dump(mode="json"))
-        return outcome
 
     def _log(self, run_id: str, event_type: str, message: str, data: dict[str, Any]) -> None:
         if self.event_log is not None:
@@ -241,6 +263,7 @@ class HITLGateEngine:
                 run_id=run_id,
                 decision="auto_pass",
                 decided_by="policy:auto",
+                identity="policy",
                 notes=f"Auto-passed per hitl_gates policy for risk_level={risk_level}.",
                 context=context,
             )
@@ -250,8 +273,7 @@ class HITLGateEngine:
                 f"HITL gate auto-passed ({risk_level} risk)",
                 outcome.model_dump(mode="json"),
             )
-            if self._db is not None:
-                self._db.insert_hitl_outcome(outcome.model_dump(mode="json"))
+            self._keep(outcome)
             return outcome
 
         self._pending[context.gate_id] = context
@@ -278,7 +300,7 @@ class HITLGateEngine:
                 raw_decision = await responder.decide(context)
             else:
                 loop = asyncio.get_running_loop()
-                fut: asyncio.Future[dict[str, Any]] = loop.create_future()
+                fut: asyncio.Future[dict[str, Any] | GateOutcome] = loop.create_future()
                 self._waiters[context.gate_id] = fut
                 if self.on_pause is not None:
                     self.on_pause(run_id)
@@ -286,6 +308,9 @@ class HITLGateEngine:
         finally:
             self._pending.pop(context.gate_id, None)
             self._waiters.pop(context.gate_id, None)
+
+        if isinstance(raw_decision, GateOutcome):
+            return raw_decision  # recorded when the gate was claimed
 
         decision = raw_decision["decision"]
         decided_by = raw_decision.get("decided_by", "human_operator")
@@ -299,7 +324,7 @@ class HITLGateEngine:
         if decision == "send_back" and not feedback:
             raise ValueError("feedback is mandatory when decision='send_back'.")
 
-        outcome = self.record_decision(
+        outcome = self.make_outcome(
             context=context,
             decision=decision,
             decided_by=decided_by,
@@ -308,4 +333,6 @@ class HITLGateEngine:
             rerun_from=rerun_from,
             notes=notes,
         )
+        self.log_decision(outcome)
+        self._keep(outcome)
         return outcome

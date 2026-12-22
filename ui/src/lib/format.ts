@@ -1,10 +1,10 @@
-import type { AgentType, RunStatus } from "../api/types";
+import type { AgentType, Run, RunStatus } from "../api/types";
 
 export const AGENTS: Record<AgentType, { label: string; does: string }> = {
   planner: { label: "Plan", does: "Breaks the goal into risk-tagged steps" },
   researcher: { label: "Research", does: "Collects evidence and sources" },
   reviewer: { label: "Review", does: "Rates the risk and proposes an action" },
-  executor: { label: "Execute", does: "Carries out what was approved" },
+  executor: { label: "Execute", does: "Writes the result of what was approved" },
 };
 
 export type Tone = "neutral" | "busy" | "hold" | "ok" | "bad";
@@ -19,6 +19,10 @@ export const STATUS: Record<RunStatus, { label: string; tone: Tone }> = {
   degraded: { label: "Incomplete", tone: "hold" },
   failed: { label: "Failed", tone: "bad" },
 };
+
+/** A simulated run is never called completed. */
+export const runStatus = (run: Pick<Run, "status" | "ai_mode">): { label: string; tone: Tone } =>
+  run.status === "completed" && run.ai_mode === "demo" ? { label: "Demo finished", tone: "neutral" } : STATUS[run.status];
 
 export const isLive = (status: RunStatus) => status === "pending" || status === "running";
 

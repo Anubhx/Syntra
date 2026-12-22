@@ -42,6 +42,10 @@ export interface Run {
   grounded?: boolean;
   stop_reason?: string | null;
   created_at: string;
+  /** Which AI answered. Missing on runs made before this was recorded. */
+  ai_mode?: "live" | "demo" | null;
+  /** "memory" runs disappear when the server restarts. */
+  storage?: "database" | "memory";
   flow_definition?: Flow | null;
   plan?: { steps?: { step_id: string; title: string; description: string; risk_level: RiskLevel }[] } | null;
   research?: { findings?: Finding[]; open_questions?: string[] } | null;
@@ -69,3 +73,22 @@ export type Decision =
   | { decision: "edit"; edited_action: string; notes?: string }
   | { decision: "send_back"; feedback: string; rerun_from?: string }
   | { decision: "reject"; notes: string };
+
+export interface Mode { ai: "live" | "demo" | "unavailable"; storage: "database" | "memory" | "unavailable" }
+
+/** One line of the append-only approval record. Identity is set by the server from the session. */
+export interface DecisionRecord {
+  gate_id: string;
+  decision: "approve" | "reject" | "edit" | "send_back" | "auto_pass";
+  decided_by: string;
+  decided_by_email?: string | null;
+  identity?: "verified_session" | "policy" | null;
+  decided_at: string;
+  edited_action?: string | null;
+  notes?: string;
+  context: { proposed_action: string };
+}
+
+export type Role = "owner" | "editor" | "viewer";
+export interface Workflow { workflow_id: string; role: Role; owner: string }
+export interface Member { user_id: string; role: "editor" | "viewer" }

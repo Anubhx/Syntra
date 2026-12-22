@@ -1,4 +1,4 @@
-import type { Decision, Flow, Health, Run, RunEvent } from "./types";
+import type { Decision, DecisionRecord, Flow, Health, Member, Mode, Run, RunEvent, Workflow } from "./types";
 
 export class ApiError extends Error {
   constructor(message: string, public status: number) {
@@ -53,15 +53,23 @@ export function createApi(getToken: GetToken) {
     listRuns: () => json<Run[]>("/api/runs"),
     getRun: (runId: string) => json<Run>(`/api/runs/${id(runId)}`),
     getEvents: (runId: string) => json<RunEvent[]>(`/api/runs/${id(runId)}/events`),
-    startRun: (goal: string) =>
-      json<{ run_id: string }>("/api/runs", { method: "POST", body: JSON.stringify({ goal, mode: "auto" }) }),
+    getDecisions: (runId: string) => json<DecisionRecord[]>(`/api/runs/${id(runId)}/decisions`),
+    getMode: () => json<Mode>("/api/system/mode"),
+    startRun: (goal: string, workflowId?: string) =>
+      json<{ run_id: string }>("/api/runs", { method: "POST", body: JSON.stringify({ goal, mode: "auto", workflow_id: workflowId }) }),
     decide: (gateId: string, decision: Decision) =>
       json<{ accepted: boolean }>(`/api/gates/${id(gateId)}/decision`, {
         method: "POST",
-        body: JSON.stringify({ decided_by: "operator", ...decision }),
+        body: JSON.stringify(decision),
       }),
-    getFlow: () => json<Flow>("/api/flow"),
-    saveFlow: (flow: Flow) => json<Flow>("/api/flow", { method: "PUT", body: JSON.stringify(flow) }),
+    listWorkflows: () => json<Workflow[]>("/api/workflows"),
+    getFlow: (wf: string) => json<Flow>(`/api/flow?workflow_id=${id(wf)}`),
+    saveFlow: (wf: string, flow: Flow) => json<Flow>(`/api/flow?workflow_id=${id(wf)}`, { method: "PUT", body: JSON.stringify(flow) }),
+    listMembers: (wf: string) => json<Member[]>(`/api/flow/members?workflow_id=${id(wf)}`),
+    setMember: (wf: string, member: Member) =>
+      json<Member[]>(`/api/flow/members?workflow_id=${id(wf)}`, { method: "PUT", body: JSON.stringify(member) }),
+    removeMember: (wf: string, userId: string) =>
+      json<{ removed: boolean }>(`/api/flow/members?workflow_id=${id(wf)}&user_id=${id(userId)}`, { method: "DELETE" }),
     report: async (runId: string, type: "results" | "technical") =>
       (await send(`/api/runs/${id(runId)}/report.pdf?type=${type}`)).blob(),
   };

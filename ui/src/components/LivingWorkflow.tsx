@@ -12,7 +12,7 @@ const AGENTS: AgentCopy[] = [
   { id: "plan", name: "Planning agent", at: 1, before: "Waits for your request", during: "Splitting the goal into steps", after: "3 steps, one rated high risk" },
   { id: "research", name: "Research agent", at: 2, before: "Waits for the plan", during: "Reading the migration guide", after: "2 sources kept with the findings" },
   { id: "review", name: "Review agent", at: 3, before: "Waits for the evidence", during: "Weighing the plan against it", after: "One action proposed" },
-  { id: "execute", name: "Execution agent", at: 5, before: "Waits for your decision", during: "Applying the approved action", after: "Done, exactly as approved" },
+  { id: "execute", name: "Execution agent", at: 5, before: "Waits for your decision", during: "Working on the approved action", after: "Result ready, as approved" },
 ];
 
 export const STAGE_WORDS: Record<Stage, string> = {

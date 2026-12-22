@@ -1,5 +1,5 @@
 import type { Run } from "../api/types";
-import { formatWhen, plainMessage, STATUS } from "../lib/format";
+import { formatWhen, plainMessage, runStatus } from "../lib/format";
 import { Empty, Skeleton, Status } from "./ui";
 
 interface Props { runs: Run[] | null; loading: boolean; selected?: string }
@@ -22,7 +22,7 @@ export function RunList({ runs, loading, selected }: Props) {
               <a href={`#/runs/${run.run_id}`} aria-current={run.run_id === selected ? "page" : undefined}>
                 <span className="run-goal" title={plainMessage(run.goal)}>{plainMessage(run.goal)}</span>
                 <span className="run-meta">
-                  <Status tone={STATUS[run.status].tone}>{STATUS[run.status].label}</Status>
+                  <Status tone={runStatus(run).tone}>{runStatus(run).label}</Status>
                   <time dateTime={run.created_at}>{formatWhen(run.created_at)}</time>
                 </span>
               </a>

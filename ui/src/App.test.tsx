@@ -31,13 +31,20 @@ const run = (over: Partial<Run> = {}): Run => ({
   created_at: "2026-12-21T10:00:00Z", ...over,
 });
 
+const MINE = "user:user_1";
+const fallback = (url: string) =>
+  url.includes("health") ? { status: "ok" }
+    : url.includes("/mode") ? { ai: "live", storage: "database" }
+    : url.includes("/workflows") ? [{ workflow_id: MINE, role: "owner", owner: "user_1" }]
+    : [];
+
 function mockServer(routes: Record<string, unknown>, failures: Record<string, [number, string]> = {}) {
   const calls: { url: string; init?: RequestInit }[] = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     calls.push({ url, init });
     const key = `${init?.method ?? "GET"} ${url}`;
     if (failures[key]) return { ok: false, status: failures[key][0], json: async () => ({ detail: failures[key][1] }) };
-    return { ok: true, status: 200, json: async () => routes[key] ?? (url.includes("health") ? { status: "ok" } : []) };
+    return { ok: true, status: 200, json: async () => routes[key] ?? fallback(url) };
   }));
   return calls;
 }
@@ -112,7 +119,7 @@ describe("recovery", () => {
 
   it("keeps unsaved workflow edits until they are discarded", async () => {
     window.location.hash = "#/workflow";
-    mockServer({ "GET /api/flow": { version: 4, edges: [], nodes: [{ id: "planner", agent_type: "planner", position: { x: 0, y: 0 } }] } });
+    mockServer({ "GET /api/flow?workflow_id=user%3Auser_1": { version: 4, edges: [], nodes: [{ id: "planner", agent_type: "planner", position: { x: 0, y: 0 } }] } });
     render(<App />);
     await userEvent.click(await screen.findByRole("button", { name: "Remove Plan" }));
     window.location.hash = "#/";
@@ -120,6 +127,54 @@ describe("recovery", () => {
     window.location.hash = "#/workflow";
     await userEvent.click(await screen.findByRole("button", { name: "Discard changes" }));
     expect(await screen.findByRole("button", { name: "Remove Plan" })).toBeInTheDocument();
+  });
+});
+
+describe("honest about what is real", () => {
+  const open = (over: Partial<Run>, mode = { ai: "live", storage: "database" }, decisions: unknown[] = []) => {
+    window.location.hash = "#/runs/run_1";
+    mockServer({
+      "GET /api/runs/run_1": run({ execution: { result_summary: "All done" }, ...over }), "GET /api/system/mode": mode, "GET /api/runs/run_1/decisions": decisions,
+    });
+    render(<App />);
+  };
+
+  it("never calls a simulated run completed", async () => {
+    open({ ai_mode: "demo", storage: "memory" }, { ai: "demo", storage: "memory" });
+    expect(await screen.findByRole("heading", { name: "Simulated answer" })).toBeInTheDocument();
+    expect(screen.getByText("This is a demo, not a real result")).toBeInTheDocument();
+    expect(screen.getByText("Temporary: not saved")).toBeInTheDocument();
+    expect(screen.getByText("Demo mode: answers are simulated")).toBeInTheDocument();
+    expect(screen.queryByText("Completed")).not.toBeInTheDocument();
+  });
+
+  it("names Gemini on a live run and says nothing outside was changed", async () => {
+    open({ ai_mode: "live", storage: "database" });
+    expect(await screen.findByText("Answered by Gemini")).toBeInTheDocument();
+    expect(screen.getByText(/nothing outside this page was changed/)).toBeInTheDocument();
+    expect(screen.queryByText(/simulated/i)).not.toBeInTheDocument();
+  });
+
+  it("shows who decided, and marks identities that were never verified", async () => {
+    const base = { decided_at: "2026-12-23T10:00:00Z", context: { proposed_action: "Ship it" } };
+    open({}, undefined, [
+      { ...base, gate_id: "g1", decision: "send_back", decided_by: "operator", notes: "Again" },
+      { ...base, gate_id: "g2", decision: "approve", decided_by: "user_1", identity: "verified_session" },
+    ]);
+    expect(await screen.findByText("You (user_1)")).toBeInTheDocument();
+    expect(screen.getByText("“operator” (recorded before identity was verified)")).toBeInTheDocument();
+  });
+
+  it("gives viewers a read-only workflow", async () => {
+    window.location.hash = "#/workflow";
+    mockServer({
+      "GET /api/workflows": [{ workflow_id: "user:user_2", role: "viewer", owner: "user_2" }],
+      "GET /api/flow?workflow_id=user%3Auser_2": { version: 4, edges: [], nodes: [{ id: "planner", agent_type: "planner", position: { x: 0, y: 0 } }] },
+    });
+    render(<App />);
+    expect(await screen.findByRole("button", { name: "Remove Plan" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Save workflow" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Give access" })).not.toBeInTheDocument();
   });
 });
 
@@ -137,7 +192,7 @@ describe("workflow conflicts", () => {
         if (sent.version !== stored.version) return { ok: false, status: 409, json: async () => ({ detail: "Someone else saved this workflow." }) };
         stored = { ...sent, version: sent.version + 1 };
       }
-      return { ok: true, status: 200, json: async () => (url.includes("flow") ? stored : url.includes("health") ? { status: "ok" } : []) };
+      return { ok: true, status: 200, json: async () => (url.startsWith("/api/flow?") ? stored : fallback(url)) };
     }));
     render(<App />);
     await screen.findByRole("button", { name: "Save workflow" });
@@ -155,6 +210,15 @@ describe("workflow conflicts", () => {
 });
 
 describe("decision panel", () => {
+  it("never sends who is deciding", async () => {
+    window.location.hash = "#/runs/run_1";
+    const calls = mockServer({ "GET /api/runs/run_1": run({ status: "awaiting_hitl", pending_gate: GATE }) });
+    render(<App />);
+    await userEvent.click(await screen.findByRole("button", { name: "Approve" }));
+    const sent = calls.find((c) => c.url.includes("/decision") && c.init?.method === "POST");
+    expect(Object.keys(JSON.parse(String(sent?.init?.body))).sort()).toEqual(["decision", "notes"]);
+  });
+
   it("sends feedback and the rerun step with send back, keeping the draft across refreshes", async () => {
     const onDecide = vi.fn(async () => {});
     const { rerender } = render(<DecisionPanel gate={GATE} onDecide={onDecide} />);
@@ -193,7 +257,7 @@ describe("accessibility", () => {
 
   it("says why two steps can't be connected", async () => {
     window.location.hash = "#/workflow";
-    mockServer({ "GET /api/flow": { version: 4, edges: [], nodes: [{ id: "planner", agent_type: "planner", position: { x: 0, y: 0 } }] } });
+    mockServer({ "GET /api/flow?workflow_id=user%3Auser_1": { version: 4, edges: [], nodes: [{ id: "planner", agent_type: "planner", position: { x: 0, y: 0 } }] } });
     render(<App />);
     await userEvent.click(await screen.findByRole("button", { name: "Connect" }));
     expect(screen.getByText(/two different steps/)).toBeInTheDocument();
@@ -223,9 +287,9 @@ describe("results and progress", () => {
 
   it("loads the saved workflow before it can be edited", async () => {
     window.location.hash = "#/workflow";
-    const calls = mockServer({ "GET /api/flow": { version: 4, edges: [], nodes: [{ id: "planner", agent_type: "planner", position: { x: 0, y: 0 } }] } });
+    const calls = mockServer({ "GET /api/flow?workflow_id=user%3Auser_1": { version: 4, edges: [], nodes: [{ id: "planner", agent_type: "planner", position: { x: 0, y: 0 } }] } });
     render(<App />);
     expect(await screen.findByRole("button", { name: "Save workflow" })).toBeDisabled();
-    await waitFor(() => expect(calls.some((c) => c.url === "/api/flow" && !c.init?.method)).toBe(true));
+    await waitFor(() => expect(calls.some((c) => c.url.startsWith("/api/flow?") && !c.init?.method)).toBe(true));
   });
 });

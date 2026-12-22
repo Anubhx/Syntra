@@ -6,17 +6,20 @@ import asyncio
 import json
 import logging
 import os
+import time
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+import psycopg
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
-from syntra.auth import require_clerk_user
+from syntra.auth import auth_configured, require_clerk_user
+from syntra.config import allowed_origins, is_deployed
 from syntra.cost import UsageTracker
 from syntra.db import NeonDatabase, load_database_url, load_unpooled_database_url
 from syntra.event_log import EventLog
@@ -26,7 +29,7 @@ from syntra.hitl import GateContext, HITLGateEngine
 from syntra.observability import configure_structured_logging, format_run_replay
 from syntra.orchestrator import Orchestrator
 from syntra.pdf_report import render_run_pdf_bytes
-from syntra.search_tool import SearchTool, load_tavily_key
+from syntra.search_tool import SearchResponse, SearchTool, load_tavily_key
 from syntra.security import (
     ExecutionRateLimiter,
     detect_prompt_injection,
@@ -42,11 +45,18 @@ configure_structured_logging(os.getenv("SYNTRA_LOG_LEVEL", "INFO"))
 app = FastAPI(title="Syntra Control Plane API", version="0.2.0")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=allowed_origins(),
     allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
+    allow_headers=["Authorization", "Content-Type"],
 )
+
+
+@app.exception_handler(psycopg.OperationalError)
+@app.exception_handler(psycopg.InterfaceError)
+async def database_unavailable(_request: Request, exc: Exception) -> JSONResponse:
+    logging.getLogger("syntra.db").error("Database request failed: %s", scrub_secrets_from_text(str(exc)))
+    return JSONResponse(status_code=503, content={"detail": STORAGE_DOWN})
 
 
 @app.middleware("http")
@@ -67,35 +77,57 @@ async def secret_scrubbing_middleware(request: Request, call_next):
     return response
 
 
+STORAGE_DOWN = "Syntra can't reach its database, so nothing was started or saved. Try again in a moment."
+AI_DOWN = "The AI service isn't set up on this deployment, so runs can't start."
+
+
+class DemoSearch:
+    """Demo runs never touch the network, and never claim to have found a source."""
+
+    async def search(self, query: str, run_id: str | None = None) -> SearchResponse:
+        return SearchResponse(query=query, results=[], grounded=False)
+
+
 class StartRunRequest(BaseModel):
     goal: str = Field(..., min_length=3, max_length=2000)
     mode: Literal["auto", "demo", "live"] = "auto"
     risk_profile: Literal["low", "high"] = "high"
+    workflow_id: str | None = Field(default=None, max_length=200)
+
+
+class MemberRequest(BaseModel):
+    user_id: str = Field(..., pattern=r"^[A-Za-z0-9_-]{3,64}$")
+    role: Literal["editor", "viewer"]
 
 
 class GateDecisionRequest(BaseModel):
+    """What was decided. Who decided it comes from the verified session, so it isn't accepted here."""
+
     decision: Literal["approve", "reject", "edit", "send_back"]
-    decided_by: str = "operator"
-    edited_action: str | None = None
-    feedback: str = ""
-    rerun_from: str | None = None
-    notes: str = ""
+    edited_action: str | None = Field(default=None, max_length=4000)
+    feedback: str = Field(default="", max_length=4000)
+    rerun_from: str | None = Field(default=None, max_length=200)
+    notes: str = Field(default="", max_length=4000)
 
 
 class SyntraRuntime:
     def __init__(self) -> None:
         self.db: NeonDatabase | None = None
+        self.database_configured = False
+        self._connected_at = time.monotonic()
         dsn = load_database_url()
         migration_dsn = load_unpooled_database_url()
         if dsn:
+            self.database_configured = True
             try:
                 candidate = NeonDatabase(dsn, migration_dsn=migration_dsn)
                 candidate.init_schema()
                 self.db = candidate
             except Exception as exc:
-                logging.getLogger("syntra.db").warning(
-                    "Neon Postgres unavailable at startup (%s); falling back to memory.",
+                logging.getLogger("syntra.db").error(
+                    "Database unavailable at startup (%s). %s",
                     scrub_secrets_from_text(str(exc)),
+                    "Refusing requests until it is back." if is_deployed() else "Runs are kept in memory only.",
                 )
 
         self.event_log = EventLog(db=self.db)
@@ -126,7 +158,7 @@ class SyntraRuntime:
         if self.state_store.get_flow("default") is None:
             try:
                 self.state_store.save_flow(
-                    "default",
+                    "default",  # the template every new workflow starts from
                     default_flow_definition().model_dump(mode="json"),
                     base_version=None,
                 )
@@ -142,6 +174,35 @@ class SyntraRuntime:
             self.live_client = None
 
         self.demo_client = self._build_demo_client(risk_profile="high")
+
+    @property
+    def storage(self) -> Literal["database", "memory", "unavailable"]:
+        if self.db is not None:
+            return "database"
+        return "unavailable" if is_deployed() else "memory"
+
+    @property
+    def ai(self) -> Literal["live", "demo", "unavailable"]:
+        """What a new run would use. A deployment never swaps in the simulation by itself."""
+        if self.live_client is not None:
+            return "live"
+        return "unavailable" if is_deployed() else "demo"
+
+    def storage_ready(self) -> bool:
+        """On a deployment, retry a lost database every few seconds. Nothing has run without it, so starting over is safe."""
+        if self.storage == "unavailable" and self.database_configured and time.monotonic() - self._connected_at > 10:
+            self.__init__()  # type: ignore[misc]
+        return self.storage != "unavailable"
+
+    def client_for(self, ai_mode: str | None, risk_profile: Literal["low", "high"] = "high") -> tuple[GeminiClient, Any, str] | None:
+        """(client, search tool, mode) for a run, or None when a real AI is needed and missing."""
+        if ai_mode is None:
+            ai_mode = "live" if self.ai == "unavailable" else self.ai
+        if ai_mode == "demo":
+            return self._build_demo_client(risk_profile=risk_profile), DemoSearch(), "demo"
+        if self.live_client is None:
+            return None
+        return self.live_client, self.search_tool, "live"
 
     def hold_slot(self, run_id: str, client_key: str) -> bool | None:
         """True if a slot was taken, False if the run already has one, None if all are busy."""
@@ -250,7 +311,7 @@ class SyntraRuntime:
 
         return GeminiClient(
             keys=["demo_key_1001", "demo_key_2002"],
-            model="gemini-3.5-flash-lite",
+            model="simulated-demo",  # shows in the activity log, so it must not name a real model
             event_log=self.event_log,
             base_backoff_s=4.0,
             transport=demo_transport,
@@ -263,6 +324,8 @@ runtime = SyntraRuntime()
 @app.get("/api/system/health")
 async def system_health() -> dict[str, Any]:
     """Collapsed system health: NEVER exposes key count, IDs, active slot, or cooldown timestamps."""
+    if not auth_configured() or not runtime.storage_ready() or runtime.ai == "unavailable":
+        return {"status": "blocked", "message": "This deployment is missing a service it needs, so runs can't start."}
     client = runtime.live_client or runtime.demo_client
     snap = client.status_snapshot()
     keys = snap.get("keys", [])
@@ -282,29 +345,71 @@ async def health() -> dict[str, Any]:
     return await system_health()
 
 
-@app.get("/api/flow")
-async def get_flow(session_id: str = "default", _user: dict[str, Any] = Depends(require_clerk_user)) -> dict[str, Any]:
-    flow = runtime.state_store.get_flow(session_id)
+async def ready_user(user: dict[str, Any] = Depends(require_clerk_user)) -> dict[str, Any]:
+    """A signed-in user, on a server that can keep what they do."""
+    if not runtime.storage_ready():
+        raise HTTPException(status_code=503, detail=STORAGE_DOWN)
+    return user
+
+
+@app.get("/api/system/mode")
+async def system_mode(_user: dict[str, Any] = Depends(require_clerk_user)) -> dict[str, Any]:
+    """Whether answers are real or simulated, and whether runs are kept."""
+    runtime.storage_ready()
+    return {"ai": runtime.ai, "storage": runtime.storage}
+
+
+def _flow_access(workflow_id: str | None, user: dict[str, Any], *, need: Literal["view", "edit", "own"]) -> tuple[str, str]:
+    """(workflow id, role), or refuse. A workflow the user can't see looks the same as one that doesn't exist."""
+    uid = user["sub"]
+    flow_id = workflow_id or runtime.state_store.own_flow_id(uid)
+    role = runtime.state_store.flow_role(flow_id, uid)
+    if role is None:
+        raise HTTPException(status_code=404, detail="Workflow not found.")
+    if need == "own" and role != "owner":
+        raise HTTPException(status_code=403, detail="Only the owner can change who has access.")
+    if need == "edit" and role == "viewer":
+        raise HTTPException(status_code=403, detail="You can view this workflow but not change it. Ask its owner for edit access.")
+    return flow_id, role
+
+
+def _load_flow(flow_id: str, user: dict[str, Any]) -> dict[str, Any]:
+    if flow_id == runtime.state_store.own_flow_id(user["sub"]):
+        return runtime.state_store.own_flow(user["sub"])
+    flow = runtime.state_store.get_flow(flow_id)
     if flow is None:
-        flow = default_flow_definition().model_dump(mode="json")
+        raise HTTPException(status_code=404, detail="Workflow not found.")
     return flow
 
 
+@app.get("/api/workflows")
+async def list_workflows(user: dict[str, Any] = Depends(ready_user)) -> list[dict[str, str]]:
+    uid = user["sub"]
+    shared = [
+        {"workflow_id": s["session_id"], "role": s["role"], "owner": s["session_id"].removeprefix("user:")}
+        for s in runtime.state_store.shared_flows(uid)
+    ]
+    return [{"workflow_id": runtime.state_store.own_flow_id(uid), "role": "owner", "owner": uid}, *shared]
+
+
+@app.get("/api/flow")
+async def get_flow(workflow_id: str | None = Query(default=None, max_length=200), user: dict[str, Any] = Depends(ready_user)) -> dict[str, Any]:
+    flow_id, _role = _flow_access(workflow_id, user, need="view")
+    return _load_flow(flow_id, user)
+
+
 @app.put("/api/flow")
-async def update_flow(flow: FlowDefinition, session_id: str = "default", _user: dict[str, Any] = Depends(require_clerk_user)) -> dict[str, Any]:
+async def update_flow(flow: FlowDefinition, workflow_id: str | None = Query(default=None, max_length=200), user: dict[str, Any] = Depends(ready_user)) -> dict[str, Any]:
+    flow_id, _role = _flow_access(workflow_id, user, need="edit")
     try:
         validate_flow(flow)
     except FlowValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if "version" not in flow.model_fields_set:
         raise HTTPException(status_code=400, detail="Send the version of the workflow you edited.")
-    exists = runtime.state_store.get_flow(session_id) is not None
+    _load_flow(flow_id, user)  # creates the user's own workflow on first use
     try:
-        return runtime.state_store.save_flow(
-            session_id,
-            flow.model_dump(mode="json"),
-            base_version=flow.version if exists else None,
-        )
+        return runtime.state_store.save_flow(flow_id, flow.model_dump(mode="json"), base_version=flow.version)
     except FlowConflict:
         raise HTTPException(
             status_code=409,
@@ -312,35 +417,70 @@ async def update_flow(flow: FlowDefinition, session_id: str = "default", _user: 
         ) from None
 
 
+@app.get("/api/flow/members")
+async def list_members(workflow_id: str | None = Query(default=None, max_length=200), user: dict[str, Any] = Depends(ready_user)) -> list[dict[str, str]]:
+    flow_id, _role = _flow_access(workflow_id, user, need="view")
+    return runtime.state_store.flow_members(flow_id)
+
+
+@app.put("/api/flow/members")
+async def set_member(member: MemberRequest, workflow_id: str | None = Query(default=None, max_length=200), user: dict[str, Any] = Depends(ready_user)) -> list[dict[str, str]]:
+    flow_id, _role = _flow_access(workflow_id, user, need="own")
+    if member.user_id == user["sub"]:
+        raise HTTPException(status_code=400, detail="You already own this workflow.")
+    runtime.state_store.own_flow(user["sub"])
+    runtime.state_store.set_flow_member(flow_id, member.user_id, member.role, by=user["sub"])
+    return runtime.state_store.flow_members(flow_id)
+
+
+@app.delete("/api/flow/members")
+async def remove_member(user_id: str = Query(max_length=64), workflow_id: str | None = Query(default=None, max_length=200), user: dict[str, Any] = Depends(ready_user)) -> dict[str, bool]:
+    """The owner can remove anyone; a member can remove themself."""
+    flow_id, _role = _flow_access(workflow_id, user, need="view" if user_id == user["sub"] else "own")
+    runtime.state_store.set_flow_member(flow_id, user_id, None, by=user["sub"])
+    return {"removed": True}
+
+
 def _get_owned_run_or_403(run_id: str, user: dict[str, Any]):
     try:
-        state = runtime.state_store.get(run_id)
+        state = runtime.state_store.fresh(run_id)
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    if state.user_id and state.user_id != user.get("sub"):
-        raise HTTPException(status_code=403, detail="Forbidden")
+        raise HTTPException(status_code=404, detail="Run not found.") from exc
+    if state.user_id != user["sub"]:
+        raise HTTPException(status_code=403, detail="This run belongs to another account.")
     return state
 
 
+def _run_view(state: Any) -> dict[str, Any]:
+    return {**state.model_dump(mode="json"), "storage": runtime.storage}
+
+
 @app.get("/api/runs")
-async def list_runs(user: dict[str, Any] = Depends(require_clerk_user)) -> list[dict[str, Any]]:
+async def list_runs(user: dict[str, Any] = Depends(ready_user)) -> list[dict[str, Any]]:
     runs = runtime.state_store.list_runs(user_id=user.get("sub"))
-    return [r.model_dump(mode="json") for r in runs]
+    return [_run_view(r) for r in runs]
 
 
 @app.get("/api/runs/{run_id}")
-async def get_run(run_id: str, user: dict[str, Any] = Depends(require_clerk_user)) -> dict[str, Any]:
-    return _get_owned_run_or_403(run_id, user).model_dump(mode="json")
+async def get_run(run_id: str, user: dict[str, Any] = Depends(ready_user)) -> dict[str, Any]:
+    return _run_view(_get_owned_run_or_403(run_id, user))
+
+
+@app.get("/api/runs/{run_id}/decisions")
+async def get_run_decisions(run_id: str, user: dict[str, Any] = Depends(ready_user)) -> list[dict[str, Any]]:
+    """The approval record: who decided what, and when. Read from the append-only table."""
+    _get_owned_run_or_403(run_id, user)
+    return runtime.state_store.list_decisions(run_id)
 
 
 @app.get("/api/runs/{run_id}/events")
-async def get_run_events(run_id: str, user: dict[str, Any] = Depends(require_clerk_user)) -> list[dict[str, Any]]:
+async def get_run_events(run_id: str, user: dict[str, Any] = Depends(ready_user)) -> list[dict[str, Any]]:
     _get_owned_run_or_403(run_id, user)
     return runtime.event_log.replay(run_id)
 
 
 @app.get("/api/runs/{run_id}/replay")
-async def replay_run(run_id: str, user: dict[str, Any] = Depends(require_clerk_user)) -> dict[str, str]:
+async def replay_run(run_id: str, user: dict[str, Any] = Depends(ready_user)) -> dict[str, str]:
     _get_owned_run_or_403(run_id, user)
     return {"run_id": run_id, "transcript": format_run_replay(runtime.event_log, run_id)}
 
@@ -349,9 +489,10 @@ async def replay_run(run_id: str, user: dict[str, Any] = Depends(require_clerk_u
 async def download_run_report(
     run_id: str,
     type: Literal["results", "technical"] = "results",
-    user: dict[str, Any] = Depends(require_clerk_user),
+    user: dict[str, Any] = Depends(ready_user),
 ) -> Response:
     state = _get_owned_run_or_403(run_id, user).model_dump(mode="json")
+    state["decisions"] = runtime.state_store.list_decisions(run_id)
 
     pdf_bytes = await asyncio.to_thread(render_run_pdf_bytes, state, report_type=type)
     suffix = "technical-trace" if type == "technical" else "results"
@@ -363,8 +504,13 @@ async def download_run_report(
 
 
 @app.post("/api/runs")
-async def start_run(req: StartRunRequest, request: Request, user: dict[str, Any] = Depends(require_clerk_user)) -> dict[str, Any]:
-    client_ip = user.get("sub") or (request.client.host if request.client else "local")
+async def start_run(req: StartRunRequest, user: dict[str, Any] = Depends(ready_user)) -> dict[str, Any]:
+    client_ip = user["sub"]
+    chosen = runtime.client_for(None if req.mode == "auto" else req.mode, req.risk_profile)
+    if chosen is None:
+        raise HTTPException(status_code=503, detail=AI_DOWN)
+    client, search_tool, ai_mode = chosen
+    flow_id, _role = _flow_access(req.workflow_id, user, need="view")
     allowed, reason = runtime.rate_limiter.check_and_acquire(
         client_ip,
         is_high_risk=(req.risk_profile == "high"),
@@ -382,13 +528,7 @@ async def start_run(req: StartRunRequest, request: Request, user: dict[str, Any]
         flagged, _hits = detect_prompt_injection(cleaned_goal)
         delimited_goal = wrap_untrusted_data("user_input", cleaned_goal)
 
-        use_live = (
-            (req.mode == "live" and runtime.live_client is not None)
-            or (req.mode == "auto" and runtime.live_client is not None)
-        )
-        client = runtime.live_client if (use_live and runtime.live_client is not None) else runtime._build_demo_client(risk_profile=req.risk_profile)
-
-        flow_dict = runtime.state_store.get_flow("default") or default_flow_definition().model_dump(mode="json")
+        flow_dict = _load_flow(flow_id, user)
         active_flow = FlowDefinition.model_validate(flow_dict)
 
         orch = Orchestrator(
@@ -397,12 +537,14 @@ async def start_run(req: StartRunRequest, request: Request, user: dict[str, Any]
             state_store=runtime.state_store,
             hitl_engine=runtime.hitl,
             verifier=runtime.verifier,
-            search_tool=runtime.search_tool,
+            search_tool=search_tool,
         )
         run_state = runtime.state_store.create_run(
             cleaned_goal,
             user_id=user.get("sub"),
             flow_definition=flow_dict,
+            ai_mode=ai_mode,
+            workflow_id=flow_id,
             writer="orchestrator",
         )
         run_id = run_state.run_id
@@ -432,11 +574,13 @@ async def start_run(req: StartRunRequest, request: Request, user: dict[str, Any]
         return {
             "run_id": run_id,
             "status": cur.status,
+            "ai_mode": ai_mode,
             "untrusted_flagged": flagged,
         }
     return {
         "run_id": run_id,
         "status": "started",
+        "ai_mode": ai_mode,
         "untrusted_flagged": flagged,
     }
 
@@ -450,17 +594,17 @@ async def _wait_until_done_or_paused(task: asyncio.Task[Any], run_id: str) -> No
 
 
 @app.get("/api/gates")
-async def list_pending_gates(user: dict[str, Any] = Depends(require_clerk_user)) -> list[dict[str, Any]]:
+async def list_pending_gates(user: dict[str, Any] = Depends(ready_user)) -> list[dict[str, Any]]:
     uid = user.get("sub")
     owned: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     for gate in runtime.hitl.pending_gates():
         try:
             state = runtime.state_store.get(gate.run_id)
-            if state.user_id and state.user_id != uid:
-                continue
         except KeyError:
-            pass
+            continue
+        if state.user_id != uid:
+            continue
         seen_ids.add(gate.gate_id)
         owned.append(gate.model_dump(mode="json"))
 
@@ -475,24 +619,51 @@ async def list_pending_gates(user: dict[str, Any] = Depends(require_clerk_user))
 
 
 @app.post("/api/gates/{gate_id}/decision")
-async def submit_gate_decision(gate_id: str, req: GateDecisionRequest, user: dict[str, Any] = Depends(require_clerk_user)) -> dict[str, Any]:
+async def submit_gate_decision(gate_id: str, req: GateDecisionRequest, user: dict[str, Any] = Depends(ready_user)) -> dict[str, Any]:
     if req.decision == "edit" and not (req.edited_action and req.edited_action.strip()):
         raise HTTPException(status_code=400, detail="edited_action must be non-empty when decision='edit'.")
     if req.decision == "send_back" and not req.feedback.strip():
         raise HTTPException(status_code=400, detail="feedback is mandatory when decision='send_back'.")
 
-    # A waiter on this instance knows its run; otherwise look for the gate in persisted state.
-    uid = user.get("sub")
-    run_id = next((g.run_id for g in runtime.hitl.pending_gates() if g.gate_id == gate_id), None)
-    if run_id is not None:
-        _get_owned_run_or_403(run_id, user)
-    gate_ctx: dict[str, Any] | None = None
-    for s in runtime.state_store.list_runs(user_id=uid):
-        if s.status == "awaiting_hitl" and (s.pending_gate or {}).get("gate_id") == gate_id:
-            run_id, gate_ctx = s.run_id, s.pending_gate
-            break
-    if run_id is None:
-        raise HTTPException(status_code=404, detail=f"Gate {gate_id} is not pending or already decided.")
+    if req.decision == "reject" and runtime.hitl.config.require_notes_on_reject and not req.notes.strip():
+        raise HTTPException(status_code=400, detail="Give a reason for rejecting. It is kept with the run.")
+
+    # Only the run's owner can decide. The stored run is the authority, not anything in the request.
+    uid = user["sub"]
+    state = next(
+        (
+            s
+            for s in runtime.state_store.list_runs(user_id=uid)
+            if s.status == "awaiting_hitl" and (s.pending_gate or {}).get("gate_id") == gate_id
+        ),
+        None,
+    )
+    if state is None:
+        held = next((g.run_id for g in runtime.hitl.pending_gates() if g.gate_id == gate_id), None)
+        if held is not None:
+            _get_owned_run_or_403(held, user)
+        raise HTTPException(status_code=404, detail="This approval isn't waiting any more. It may already have been decided.")
+    run_id = state.run_id
+
+    # A run keeps the kind of AI it started with: a real run is never finished by the simulation.
+    chosen = runtime.client_for(state.ai_mode)
+    if chosen is None and req.decision != "reject":
+        raise HTTPException(status_code=503, detail="The AI service isn't available, so this run can't continue yet. It is still waiting for you.")
+    client, search_tool, ai_mode = chosen or (runtime.demo_client, DemoSearch(), state.ai_mode)
+
+    email = user.get("email")
+    outcome = runtime.hitl.make_outcome(
+        context=GateContext.model_validate(state.pending_gate),
+        decision=req.decision,
+        decided_by=uid,
+        decided_by_email=email[:200] if isinstance(email, str) else None,
+        session_id=user.get("sid") if isinstance(user.get("sid"), str) else None,
+        identity="verified_session",
+        edited_action=req.edited_action.strip() if req.edited_action else None,
+        feedback=req.feedback,
+        rerun_from=req.rerun_from,
+        notes=req.notes.strip(),
+    )
 
     # Approving, editing or sending back resumes the run, so it needs a slot again.
     took_slot: bool | None = False
@@ -504,38 +675,37 @@ async def submit_gate_decision(gate_id: str, req: GateDecisionRequest, user: dic
                 detail="Other runs are using every slot. This one is still waiting for you: try again when one finishes.",
             )
 
-    # Claim before acting so a gate is decided exactly once.
-    if not runtime.state_store.claim_gate(run_id, gate_id):
+    # Claim and record in one step, before acting: a gate is decided once, and never without a record.
+    try:
+        claimed = runtime.state_store.claim_gate(run_id, gate_id, outcome.model_dump(mode="json"))
+    except BaseException:
         if took_slot:
             runtime.free_slot(run_id)
-        raise HTTPException(status_code=409, detail=f"Gate {gate_id} was already decided.")
+        raise
+    if not claimed:
+        if took_slot:
+            runtime.free_slot(run_id)
+        raise HTTPException(status_code=409, detail="This approval was already decided.")
+    runtime.hitl.log_decision(outcome)
 
-    decision = {
-        "decision": req.decision,
-        "decided_by": req.decided_by,
-        "edited_action": req.edited_action.strip() if req.edited_action else None,
-        "feedback": req.feedback,
-        "rerun_from": req.rerun_from,
-        "notes": req.notes,
-    }
     accepted = {"gate_id": gate_id, "accepted": True, "decision": req.decision}
-    if runtime.hitl.submit_decision(gate_id=gate_id, **decision):
+    if runtime.hitl.deliver(outcome):
+        if os.getenv("VERCEL") == "1":
+            # The function freezes once it answers, so let the run get to its next stop first.
+            await _wait_until_done_or_paused(runtime._tasks[run_id], run_id)
         return accepted
-    if gate_ctx is None:
-        runtime.free_slot(run_id)
-        raise HTTPException(status_code=409, detail=f"Gate {gate_id} was already decided.")
 
     # No waiter here (restart or another serverless instance): resume the saved run.
     try:
-        state = runtime.state_store.get(run_id)
-        outcome = runtime.hitl.record_decision(context=GateContext.model_validate(gate_ctx), **decision)
+        if ai_mode is not None and state.ai_mode is None:
+            runtime.state_store.update(run_id, writer="orchestrator", ai_mode=ai_mode)
         orch = Orchestrator(
-            runtime.live_client or runtime._build_demo_client(risk_profile="high"),
+            client,
             event_log=runtime.event_log,
             state_store=runtime.state_store,
             hitl_engine=runtime.hitl,
             verifier=runtime.verifier,
-            search_tool=runtime.search_tool,
+            search_tool=search_tool,
         )
         task = asyncio.create_task(
             orch.run(
@@ -557,7 +727,7 @@ async def submit_gate_decision(gate_id: str, req: GateDecisionRequest, user: dic
 
 
 @app.get("/api/events/stream")
-async def stream_events(run_id: str | None = None, user: dict[str, Any] = Depends(require_clerk_user)):
+async def stream_events(run_id: str | None = None, user: dict[str, Any] = Depends(ready_user)):
     uid = user.get("sub")
     if run_id is not None:
         _get_owned_run_or_403(run_id, user)
@@ -568,7 +738,7 @@ async def stream_events(run_id: str | None = None, user: dict[str, Any] = Depend
             return False
         try:
             state = runtime.state_store.get(entry_run_id)
-            return not state.user_id or state.user_id == uid
+            return state.user_id == uid
         except KeyError:
             return False
 

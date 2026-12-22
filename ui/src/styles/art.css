@@ -51,3 +51,6 @@ code, pre, time, .source, .count { font-variant-numeric: slashed-zero tabular-nu
 .run-head h1, .ask h1, .page-head h1 { font-weight: 500; }
 .decision { background: var(--hold-surface, var(--bg-surface)); }
 .shell > .topbar { background: var(--bg-canvas); }
+.run-head-meta > span { font-size: var(--text-sm); }
+.shell > main > .notice { max-width: 1040px; }
+.shell > main > .notice + .page { padding-top: var(--space-3); }

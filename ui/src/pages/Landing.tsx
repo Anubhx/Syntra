@@ -29,8 +29,8 @@ const CHAPTERS = [
     made: "Proposal", lines: [["Action", "Apply the schema migration"], ["Risk", "High"], ["Concern", "No rollback rehearsed"]],
   },
   {
-    id: "c-execute", name: "Execution", text: "Carries out what was approved, in the wording that was approved.",
-    made: "Result", lines: [["Applied", "As approved, in two phases"], ["Kept", "Decision, time and reason"]],
+    id: "c-execute", name: "Execution", text: "Works only on what was approved, in the wording that was approved, and writes up the result.",
+    made: "Result", lines: [["Result", "Cutover steps, in two phases"], ["Kept", "Decision, time and reason"]],
   },
 ];
 
@@ -137,7 +137,7 @@ const LANES = [
   { who: "Research", from: 2, to: 6, log: [["09:02", "Searched for the migration guide"], ["09:04", "Read the team runbook"], ["09:06", "Findings handed to Review with 2 sources"]] },
   { who: "Review", from: 6, to: 8, log: [["09:06", "Compared the plan with the findings"], ["09:08", "Proposed one action, rated high risk"]] },
   { who: "You", from: 8, to: 17, log: [["09:08", "The run paused and waited for a person"], ["09:17", "Approved, with the action unchanged"]] },
-  { who: "Execution", from: 17, to: 20, log: [["09:17", "Received the approved action"], ["09:20", "Migration applied. Run finished"]] },
+  { who: "Execution", from: 17, to: 20, log: [["09:17", "Received the approved action"], ["09:20", "Result written. Run finished"]] },
 ];
 
 function Transparency() {
@@ -209,7 +209,7 @@ export function Landing({ onSubmit, initialGoal, onSignUp }: Props) {
             <div><dt>Asked for</dt><dd>Move the orders database to the new schema</dd></div>
             <div><dt>Agents proposed</dt><dd>Apply the schema migration to production</dd></div>
             <div className="is-you"><dt>You approved</dt><dd>The same action, unchanged, at 09:17</dd></div>
-            <div><dt>Agents carried out</dt><dd>That action and nothing else</dd></div>
+            <div><dt>Agents worked on</dt><dd>That action and nothing else</dd></div>
             <div><dt>Claims checked</dt><dd>1 of 2 matched a source. The other is marked for you to verify.</dd></div>
             </dl>
           </div>

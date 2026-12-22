@@ -3,14 +3,15 @@ import type { Api } from "../api/client";
 import { ApiError } from "../api/client";
 import type { Decision } from "../api/types";
 import { ActivityLog } from "../components/ActivityLog";
+import { DecisionLog } from "../components/DecisionLog";
 import { DecisionPanel } from "../components/DecisionPanel";
 import { GateRail } from "../components/GateRail";
 import { Answer, Evidence } from "../components/Results";
 import { Button, Icon, Notice, Skeleton, Status } from "../components/ui";
 import { usePoll } from "../hooks/usePoll";
-import { AGENTS, formatWhen, isLive, plainMessage, STATUS } from "../lib/format";
+import { AGENTS, formatWhen, isLive, plainMessage, runStatus } from "../lib/format";
 
-interface Props { api: Api; runId: string; onChanged: () => void; onReuse: (goal: string) => void }
+interface Props { api: Api; runId: string; userId?: string | null; onChanged: () => void; onReuse: (goal: string) => void }
 
 /** The goal is the heading, but a long one must not push the decision off screen. */
 function Goal({ text }: { text: string }) {
@@ -28,12 +29,12 @@ function Goal({ text }: { text: string }) {
   );
 }
 
-export function RunPage({ api, runId, onChanged, onReuse }: Props) {
+export function RunPage({ api, runId, userId, onChanged, onReuse }: Props) {
   const { data, error, loading, reload } = usePoll(
     runId,
     async () => {
-      const [run, events] = await Promise.all([api.getRun(runId), api.getEvents(runId)]);
-      return { run, events };
+      const [run, events, decisions] = await Promise.all([api.getRun(runId), api.getEvents(runId), api.getDecisions(runId)]);
+      return { run, events, decisions };
     },
     (d) => (!d || isLive(d.run.status) ? 1500 : d.run.status === "awaiting_hitl" ? 5000 : null)
   );
@@ -45,10 +46,11 @@ export function RunPage({ api, runId, onChanged, onReuse }: Props) {
     if (liveStatus) onChanged();
   }, [liveStatus, onChanged]);
 
+  const label = data && runStatus(data.run).label;
   const goal = data ? plainMessage(data.run.goal) : "";
   useEffect(() => {
-    if (liveStatus) document.title = `${STATUS[liveStatus].label}: ${goal.slice(0, 60)} · Syntra`;
-  }, [liveStatus, goal]);
+    if (label) document.title = `${label}: ${goal.slice(0, 60)} · Syntra`;
+  }, [label, goal]);
 
   const gone = error instanceof ApiError && (error.status === 404 || error.status === 403);
   useEffect(() => {
@@ -73,8 +75,8 @@ export function RunPage({ api, runId, onChanged, onReuse }: Props) {
     );
   }
 
-  const { run, events } = data;
-  const status = STATUS[run.status];
+  const { run, events, decisions } = data;
+  const status = runStatus(run);
 
   const decide = async (decision: Decision) => {
     try {
@@ -109,6 +111,8 @@ export function RunPage({ api, runId, onChanged, onReuse }: Props) {
         <p className="run-head-meta">
           <Status tone={status.tone}>{status.label}</Status>
           <time dateTime={run.created_at}>{formatWhen(run.created_at)}</time>
+          <span>{run.ai_mode === "live" ? "Answered by Gemini" : run.ai_mode === "demo" ? "Demo: simulated agents" : "AI source not recorded"}</span>
+          {run.storage === "memory" && <span>Temporary: not saved</span>}
         </p>
         <Goal text={goal} />
         {run.status === "completed" && (
@@ -155,6 +159,8 @@ export function RunPage({ api, runId, onChanged, onReuse }: Props) {
 
       <Answer run={run} />
       <Evidence run={run} />
+
+      <DecisionLog decisions={decisions} userId={userId} />
 
       {(run.revisions?.length ?? 0) > 0 && (
         <section className="panel" aria-labelledby="revisions-title">

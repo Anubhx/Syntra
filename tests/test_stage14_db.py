@@ -46,8 +46,12 @@ class FakeNeonDatabase:
             out[e["run_id"]] = max(out.get(e["run_id"], 0), int(e["seq"]))
         return out
 
-    def upsert_flow(self, session_id: str, flow_dict: dict[str, Any]) -> None:
+    def save_flow(self, session_id: str, flow_dict: dict[str, Any], *, base_version: int | None) -> bool:
+        current = self.flows.get(session_id)
+        if (current["version"] if current else None) != base_version:
+            return False
         self.flows[session_id] = flow_dict
+        return True
 
     def get_flow(self, session_id: str) -> dict[str, Any] | None:
         return self.flows.get(session_id)
@@ -148,7 +152,7 @@ def test_stateless_hitl_decision_resumes_executor_cleanly():
         client = TestClient(app)
         res = client.post(
             f"/api/gates/{gate_id}/decision",
-            json={"decision": "approve", "decided_by": "operator", "notes": "LGTM"},
+            json={"decision": "approve", "notes": "LGTM"},
         )
         assert res.status_code == 200
         assert res.json()["accepted"] is True

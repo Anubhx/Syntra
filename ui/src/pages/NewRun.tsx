@@ -1,10 +1,12 @@
-import type { Run } from "../api/types";
+import { useState } from "react";
+import type { Run, Workflow } from "../api/types";
 import { Composer } from "../components/Composer";
 import { plainMessage } from "../lib/format";
 
-interface Props { busy: boolean; error: string | null; initialGoal?: string; onSubmit: (goal: string) => void; waiting: Run[] }
+interface Props { busy: boolean; error: string | null; initialGoal?: string; onSubmit: (goal: string, workflowId?: string) => void; waiting: Run[]; workflows: Workflow[] }
 
-export function NewRun({ waiting, ...composer }: Props) {
+export function NewRun({ waiting, workflows, onSubmit, ...composer }: Props) {
+  const [chosen, setChosen] = useState("");
   const newest = [...waiting].reverse().slice(0, 3);
   return (
     <div className="page page-narrow ask">
@@ -20,7 +22,14 @@ export function NewRun({ waiting, ...composer }: Props) {
           </ul>
         </section>
       )}
-      <Composer signedIn {...composer} />
+      {workflows.length > 1 && (
+        <label className="field-row">Workflow
+          <select value={chosen} onChange={(e) => setChosen(e.target.value)}>
+            {workflows.map((w) => <option key={w.workflow_id} value={w.role === "owner" ? "" : w.workflow_id}>{w.role === "owner" ? "Mine" : `Shared by ${w.owner}`}</option>)}
+          </select>
+        </label>
+      )}
+      <Composer signedIn {...composer} onSubmit={(goal) => onSubmit(goal, chosen || undefined)} />
     </div>
   );
 }
