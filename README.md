@@ -6,13 +6,63 @@ Syntra is a multi-agent orchestration system with four specialized agents collab
 
 ## Demo
 
-![The sample run on Syntra's landing page: work flows between four agents, stops at human approval, is sent back, then approved](./assets/demo/syntra-demo.gif)
+<p align="center">
+  <em>Recorded with deterministic sample data on the Living Workflow UI — every tile shows its live progression, amber HITL pause, and resolution motion.</em>
+</p>
 
-*The sample on the public landing page, recorded with `scripts/record_demo.py`. It runs in the browser and calls no AI. The drifting background light is held still to keep the file small.*
+<table width="100%">
+  <tr>
+    <td width="52%" align="center" valign="top">
+      <img src="assets/demo/bento/living-workflow.gif" alt="Living workflow hero graph pausing at human approval" width="100%" />
+      <br />
+      <sub><strong>01 · Living Workflow</strong> — Curved strands flow across agents &amp; pause at approval</sub>
+    </td>
+    <td width="48%" align="center" valign="top">
+      <img src="assets/demo/bento/gate-rail.gif" alt="Live GateRail progress and append-only event log" width="100%" />
+      <br />
+      <sub><strong>02 · Gate Rail &amp; Event Log</strong> — Station status &amp; append-only run log</sub>
+    </td>
+  </tr>
+</table>
 
-![The approval screen in the app, on a demo run](./assets/demo/approval.png)
+<table width="100%">
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="assets/demo/bento/hitl-fork.gif" alt="Human-in-the-loop approval fork transition" width="100%" />
+      <br />
+      <sub><strong>03 · HITL Decision Fork</strong> — Approve, edit, or reject before Executor runs</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="assets/demo/bento/agent-river.gif" alt="Four agents passing typed Pydantic v2 contracts" width="100%" />
+      <br />
+      <sub><strong>04 · Agent River</strong> — Typed Pydantic v2 handoffs across all 4 roles</sub>
+    </td>
+  </tr>
+</table>
 
-*The approval screen in the app, on a demo run with simulated agents.*
+<table width="100%">
+  <tr>
+    <td width="56%" align="center" valign="top">
+      <img src="assets/demo/bento/trace-lanes.gif" alt="Execution trace timeline and latency lanes" width="100%" />
+      <br />
+      <sub><strong>05 · Trace Lanes</strong> — Per-agent &amp; human-wait duration timeline</sub>
+    </td>
+    <td width="44%" align="center" valign="top">
+      <img src="assets/demo/bento/run-receipt.gif" alt="Signed audit receipt with human approval timestamp" width="100%" />
+      <br />
+      <sub><strong>06 · Audit Receipt</strong> — Immutable decision &amp; claim-verification record</sub>
+    </td>
+  </tr>
+</table>
+
+<details>
+  <summary>Full walkthrough GIF &amp; approval screenshot</summary>
+  <br />
+  <ul>
+    <li><strong>Landing sample walkthrough:</strong> <a href="assets/demo/syntra-demo.gif">assets/demo/syntra-demo.gif</a> (recorded via <code>scripts/record_demo.py</code>)</li>
+    <li><strong>In-app approval gate screen:</strong> <a href="assets/demo/approval.png">assets/demo/approval.png</a></li>
+  </ul>
+</details>
 
 ## Architecture
 
