@@ -4,6 +4,12 @@
 
 Syntra is a multi-agent orchestration system with four specialized agents collaborating through typed Pydantic message contracts, an append-only event log, configurable human-in-the-loop (HITL) approval gates, and client-side Gemini API key rotation built for free-tier limits.
 
+## Launch video
+
+[![Syntra launch video. Opens the portfolio page with the player.](media/brag.jpg)](https://anubhx.runs-on.dev/#/works/syntra)
+
+Watch it on [my portfolio](https://anubhx.runs-on.dev/#/works/syntra) or download [media/brag.mp4](media/brag.mp4). About 20 seconds, with sound.
+
 ## Demo
 
 <p align="center">
